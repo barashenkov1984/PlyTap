@@ -207,8 +207,12 @@ async function collectAllCyclesForMonth(monthKey, extraShiftCycles = [], exclude
     return allCycles;
 }
 
-async function rebuildMonthlyReportForKey(monthKey, silent = false) {
+    async function rebuildMonthlyReportForKey(monthKey, silent = false, refreshExcel = true) {
     if (!monthKey || !/^\d{4}-\d{2}$/.test(monthKey)) return null;
+
+    if (refreshExcel) {
+        await rebuildMonthlyExcelForKey(monthKey);
+    }
 
     const [year, month] = monthKey.split('-');
     const monthFolder = PLYTAP_MONTH_FOLDERS[month] || `${month}_Месяц`;
@@ -230,7 +234,8 @@ async function rebuildMonthlyReportForKey(monthKey, silent = false) {
     const monthCharts = generateMonthSummaryChartsBundle(allMonthCycles, monthDisplayLabel);
     const chartsPdf = monthCharts.length > 0 ? combineChartsToPdf(monthCharts) : null;
 
-    const monthRecord = {
+       const monthRecord = {
+        ...savedMonthlyReports.find(m => m.monthKey === monthKey),
         monthKey,
         year,
         month,
@@ -274,7 +279,10 @@ async function buildAndStoreShiftPackage(cycles, metaOptions = {}, autoDownloadP
     });
 
     const folderMeta = buildFolderMeta(dateISO, shiftNum);
-    const periodLabel = `${folderMeta.dateRu} см.${shiftNum}`;
+        const periodLabel = `${folderMeta.dateRu} см.${shiftNum}`;
+
+    // Формируем месячный Excel при завершении смены.
+    await rebuildMonthlyExcelForKey(folderMeta.monthKey);
 
     // 1. Все циклы месяца для графика динамики между сменами
     const monthAllCycles = await collectAllCyclesForMonth(folderMeta.monthKey, cleanCycles, fileId);
@@ -325,7 +333,7 @@ async function buildAndStoreShiftPackage(cycles, metaOptions = {}, autoDownloadP
     await saveShiftReportToDB(reportRecord);
 
     // 4. Обновляем накопительные графики за весь месяц
-    await rebuildMonthlyReportForKey(folderMeta.monthKey, true);
+        await rebuildMonthlyReportForKey(folderMeta.monthKey, true, false);
 
     // 5. Скачиваем аналитический PDF смены с небольшой задержкой после .xlsx
     if (autoDownloadPdf && reportRecord.analyticalPdfBase64) {
@@ -466,6 +474,42 @@ async function shareMonthChartsPdfToMax(monthKey) {
     await sharePdfToMax(m.chartsPdfBase64, m.chartsPdfFilename, text);
 }
 
+// Скачивание актуального месячного Excel.
+async function downloadMonthlyExcel(monthKey) {
+    showPlyBusyOverlay(
+        'Формирование месячного Excel...',
+        'Суммируем сохранённые смены выбранного месяца'
+    );
+
+    try {
+        const report = await rebuildMonthlyExcelForKey(monthKey);
+
+        if (!report || !report.excelBase64 || !report.excelFilename) {
+            showToast(
+                'Месячный Excel не сформирован. Проверьте файлы месяца.',
+                'amber'
+            );
+            return;
+        }
+
+        const bytes = base64ToUint8Array(report.excelBase64);
+
+        triggerDownloadBlob(bytes, report.excelFilename);
+
+        showToast(
+            `Скачивание ${report.excelFilename}`,
+            'emerald'
+        );
+
+    } catch (error) {
+        console.error('Ошибка скачивания месячного Excel:', error);
+        showToast('Не удалось скачать месячный Excel', 'amber');
+
+    } finally {
+        hidePlyBusyOverlay();
+        renderSavedFilesList();
+    }
+}
 async function rebuildMonthlyReportInteractive(monthKey) {
     showPlyBusyOverlay('Пересчёт накопительного отчёта месяца...', 'Суммируем все смены выбранного месяца');
     try {
@@ -709,9 +753,16 @@ async function shareActiveFolderChartsPdf() {
 
 // ------------------- 7. ОБНОВЛЁННЫЙ АРХИВ (ГОД -> МЕСЯЦ -> ПАПКИ СМЕН) -------------------
 
-renderSavedFilesList = function() {
-    const container = document.getElementById('savedFilesList');
-    if (!container) return;
+    const archiveFolderOpenState = new Map();
+
+    renderSavedFilesList = function() {
+       const container = document.getElementById('savedFilesList');
+       if (!container) return;
+
+    // Сохраняем состояние папок при обновлении списка
+    container.querySelectorAll('details[data-archive-folder]').forEach(folder => {
+        archiveFolderOpenState.set(folder.dataset.archiveFolder, folder.open);
+    });
 
     if (savedFiles.length === 0 && savedShiftReports.length === 0) {
         container.innerHTML = `
@@ -751,14 +802,20 @@ renderSavedFilesList = function() {
     const sortedYears = Object.keys(yearsMap).sort((a, b) => b.localeCompare(a));
     let html = '';
 
-    sortedYears.forEach(year => {
+       sortedYears.forEach(year => {
+        const yearKey = `year-${year}`;
+        const isYearOpen = archiveFolderOpenState.get(yearKey) ?? (year === sortedYears[0]);
+
         html += `
-            <div class="col-span-full flex items-center gap-2.5 mt-2 pt-2 border-t border-slate-800 first:mt-0 first:pt-0 first:border-t-0">
-                <div class="w-9 h-9 rounded-xl bg-sky-500/20 border border-sky-500/40 text-sky-400 flex items-center justify-center">
-                    <i class="ph-fill ph-folder text-xl"></i>
-                </div>
-                <h3 class="text-lg sm:text-xl font-black text-white mono">${year} год</h3>
-            </div>
+            <details data-archive-folder="${yearKey}" ${isYearOpen ? 'open' : ''} class="group/year col-span-full min-w-0 border border-slate-800 rounded-2xl bg-slate-900/50">
+                <summary class="flex items-center gap-2.5 p-3 rounded-2xl cursor-pointer list-none [&::-webkit-details-marker]:hidden hover:bg-slate-800/50">
+                    <div class="w-9 h-9 rounded-xl bg-sky-500/20 border border-sky-500/40 text-sky-400 flex items-center justify-center shrink-0">
+                        <i class="ph-fill ph-folder text-xl"></i>
+                    </div>
+                    <h3 class="flex-1 text-lg sm:text-xl font-black text-white mono">${year} год</h3>
+                    <i class="ph-bold ph-caret-down text-lg text-slate-300 group-open/year:rotate-180 transition-transform"></i>
+                </summary>
+                <div class="grid grid-cols-1 gap-3 p-3 pt-0">
         `;
 
         const sortedMonthKeys = Object.keys(yearsMap[year]).sort((a, b) => b.localeCompare(a));
@@ -767,22 +824,28 @@ renderSavedFilesList = function() {
             const group = yearsMap[year][monthKey];
             const monthlyRep = savedMonthlyReports.find(m => m.monthKey === monthKey) || null;
 
-            // Шапка папки месяца
+                       const folderKey = `month-${monthKey}`;
+            const isMonthOpen = archiveFolderOpenState.get(folderKey) ?? (year === sortedYears[0] && monthKey === sortedMonthKeys[0]);
+
+            // Сворачиваемая папка месяца
             html += `
-                <div class="col-span-full flex flex-wrap items-center justify-between gap-2 mt-1 mb-1 border-b border-slate-800 pb-2 pl-2">
-                    <div class="flex items-center gap-2.5">
-                        <div class="w-8 h-8 rounded-lg bg-amber-500/20 border border-amber-500/40 text-amber-400 flex items-center justify-center">
-                            <i class="ph-bold ph-calendar-blank text-lg"></i>
+                <details data-archive-folder="${folderKey}" ${isMonthOpen ? 'open' : ''} class="group/month min-w-0 border border-slate-800 rounded-xl">
+                    <summary class="flex flex-wrap items-center gap-2 p-3 cursor-pointer list-none [&::-webkit-details-marker]:hidden rounded-xl hover:bg-slate-800/50">
+                        <div class="flex flex-1 items-center gap-2.5 min-w-0">
+                            <div class="w-8 h-8 rounded-lg bg-amber-500/20 border border-amber-500/40 text-amber-400 flex items-center justify-center shrink-0">
+                                <i class="ph-bold ph-calendar-blank text-lg"></i>
+                            </div>
+                            <div>
+                                <h4 class="text-base sm:text-lg font-black text-white">${group.label}</h4>
+                                <span class="text-[11px] text-slate-400 mono">Папка: ${year} / ${group.monthFolder}</span>
+                            </div>
                         </div>
-                        <div>
-                            <h4 class="text-base sm:text-lg font-black text-white">${group.label}</h4>
-                            <span class="text-[11px] text-slate-400 mono">Папка: ${year} / ${group.monthFolder}</span>
-                        </div>
-                    </div>
-                    <span class="px-2.5 py-1 rounded-lg bg-slate-800 border border-slate-700 text-slate-300 text-[11px] font-bold mono">
-                        Смен: ${group.files.length}
-                    </span>
-                </div>
+                        <span class="px-2.5 py-1 rounded-lg bg-slate-800 border border-slate-700 text-slate-300 text-[11px] font-bold mono">
+                            Смен: ${group.files.length}
+                        </span>
+                        <i class="ph-bold ph-caret-down text-base text-slate-300 group-open/month:rotate-180 transition-transform"></i>
+                    </summary>
+                    <div class="grid grid-cols-1 md:grid-cols-2 gap-4 p-2 pt-0">
             `;
 
             // Карточка накопительной папки месяца: 00_Итого_за_месяц_графики
@@ -810,7 +873,18 @@ renderSavedFilesList = function() {
                             `}
                         </div>
                     </div>
-                    <div class="flex flex-wrap items-center gap-2">
+                                       <div class="flex flex-wrap items-center gap-2">
+
+                        <button type="button"
+                            onclick="downloadMonthlyExcel('${monthKey}')"
+                            class="px-3 py-2 rounded-xl bg-emerald-500 hover:bg-emerald-400 text-slate-950 font-extrabold text-xs flex items-center gap-1.5 transition"
+                            title="Сформировать и скачать общий Excel за месяц">
+
+                            <i class="ph-bold ph-file-xls text-base"></i>
+                            <span>Excel за месяц (.xlsx)</span>
+
+                        </button>
+
                         ${monthlyRep ? `
                             <button type="button" onclick="openArchiveFolderModal('month', '${monthKey}')" class="px-3 py-2 rounded-xl bg-amber-500/20 hover:bg-amber-500/30 text-amber-300 border border-amber-500/40 text-xs font-extrabold flex items-center gap-1.5 transition">
                                 <i class="ph-fill ph-folder-open text-base"></i>
@@ -919,8 +993,18 @@ renderSavedFilesList = function() {
                         `}
                     </div>
                 `;
-            }).join('');
+                       }).join('');
+
+            html += `
+                    </div>
+                </details>
+            `;
         });
+
+        html += `
+                </div>
+            </details>
+        `;
     });
 
     container.innerHTML = html;

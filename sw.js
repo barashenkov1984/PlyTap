@@ -1,4 +1,5 @@
-const CACHE_NAME = 'plytap-app-v3';
+const CACHE_NAME = 'plytap-app-v4';
+
 const APP_SHELL = [
   './',
   './index.html',
@@ -7,28 +8,31 @@ const APP_SHELL = [
   './plytap-db.js',
   './plytap-charts.js',
   './plytap-pdf-report.js',
+  './plytap-monthly-excel.js',
   './plytap-archive.js',
   './icons/icon-192.png',
   './icons/icon-512.png',
   './icons/icon-512-maskable.png',
-  'https://cdn.jsdelivr.net/npm/exceljs@4.4.0/dist/exceljs.min.js',
-  'https://cdn.jsdelivr.net/npm/jspdf@2.5.1/dist/jspdf.umd.min.js',
-  'https://cdn.jsdelivr.net/npm/html2canvas@1.4.1/dist/html2canvas.min.js'
+
+  // Локальные библиотеки и оформление
+  './vendor/tailwindcss.js',
+  './vendor/exceljs.min.js',
+  './vendor/jspdf.umd.min.js',
+  './vendor/html2canvas.min.js',
+  './vendor/phosphor.css',
+  './vendor/fonts.css'
 ];
 
-// Установка: кэшируем файлы по одному, чтобы ошибка одного не ломала всё приложение
+// Установка новой версии
 self.addEventListener('install', (event) => {
-  self.skipWaiting();
   event.waitUntil(
-    caches.open(CACHE_NAME).then((cache) => {
-      return Promise.all(
-        APP_SHELL.map((url) => {
-          return cache.add(new Request(url, { cache: 'reload' })).catch((err) => {
-            console.warn('Не удалось загрузить в кэш:', url, err);
-          });
-        })
-      );
-    })
+    caches.open(CACHE_NAME)
+      .then((cache) => cache.addAll(
+        APP_SHELL.map((url) =>
+          new Request(url, { cache: 'reload' })
+        )
+      ))
+      .then(() => self.skipWaiting())
   );
 });
 
@@ -38,7 +42,7 @@ self.addEventListener('activate', (event) => {
     caches.keys().then((keys) => {
       return Promise.all(
         keys
-          .filter((key) => key !== CACHE_NAME)
+          .filter((key) => key.startsWith('plytap-app-') && key !== CACHE_NAME)
           .map((key) => caches.delete(key))
       );
     }).then(() => self.clients.claim())

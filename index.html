@@ -12,17 +12,23 @@
     <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
     <meta name="apple-mobile-web-app-title" content="PlyTap">
     <link rel="apple-touch-icon" href="icons/icon-192.png">
-    <!-- Tailwind CSS -->
-    <script src="https://cdn.tailwindcss.com"></script>
-    <!-- ExcelJS for 1:1 styled Excel template generation -->
-    <script src="https://cdn.jsdelivr.net/npm/exceljs@4.4.0/dist/exceljs.min.js"></script>
-    <!-- jsPDF + html2canvas для генерации PDF из графиков и аналитического отчета -->
-    <script src="https://cdn.jsdelivr.net/npm/jspdf@2.5.1/dist/jspdf.umd.min.js"></script>
-    <script src="https://cdn.jsdelivr.net/npm/html2canvas@1.4.1/dist/html2canvas.min.js"></script>
-    <!-- Phosphor Icons -->
-    <script src="https://unpkg.com/@phosphor-icons/web"></script>
-    <!-- Google Font Inter & JetBrains Mono -->
-    <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800&family=JetBrains+Mono:wght@500;700&display=swap" rel="stylesheet">
+    <!-- ЛОКАЛЬНЫЕ БИБЛИОТЕКИ ДЛЯ АВТОНОМНОЙ РАБОТЫ -->
+
+<!-- Tailwind CSS -->
+<script src="./vendor/tailwindcss.js"></script>
+
+<!-- ExcelJS -->
+<script src="./vendor/exceljs.min.js"></script>
+
+<!-- jsPDF + html2canvas -->
+<script src="./vendor/jspdf.umd.min.js"></script>
+<script src="./vendor/html2canvas.min.js"></script>
+
+<!-- Phosphor Icons -->
+<link rel="stylesheet" href="./vendor/phosphor.css">
+
+<!-- Inter и JetBrains Mono -->
+<link rel="stylesheet" href="./vendor/fonts.css">
     <style>
         body {
             font-family: 'Inter', sans-serif;
@@ -2905,6 +2911,14 @@
                 checked: checkedVal,
                 counts: { ...appState.currentRow.counts },
                 customTitles: { ...(appState.currentRow.customTitles || {}) },
+
+                // Сохраняем фактические названия дефектов
+                defectTitles: Object.fromEntries(
+                ALL_DEFECT_KEYS.map(key => [
+                key,
+                getDefectTitle(key)
+              ])
+             ),
                 sumO: metrics.sumO,
                 sumZ: metrics.sumZ,
                 sumAA: metrics.sumAA,
@@ -5635,6 +5649,7 @@ function handleStartShiftFromMenu() {
     <script src="plytap-db.js"></script>
     <script src="plytap-charts.js"></script>
     <script src="plytap-pdf-report.js"></script>
+    <script src="plytap-monthly-excel.js"></script>
     <script src="plytap-archive.js"></script>
 </body>
 </html>
