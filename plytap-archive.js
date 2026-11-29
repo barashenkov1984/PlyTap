@@ -804,7 +804,7 @@ async function shareActiveFolderChartsPdf() {
 
        sortedYears.forEach(year => {
         const yearKey = `year-${year}`;
-        const isYearOpen = archiveFolderOpenState.get(yearKey) ?? (year === sortedYears[0]);
+        const isYearOpen = archiveFolderOpenState.get(yearKey) ?? false;
 
         html += `
             <details data-archive-folder="${yearKey}" ${isYearOpen ? 'open' : ''} class="group/year col-span-full min-w-0 border border-slate-800 rounded-2xl bg-slate-900/50">
@@ -825,7 +825,7 @@ async function shareActiveFolderChartsPdf() {
             const monthlyRep = savedMonthlyReports.find(m => m.monthKey === monthKey) || null;
 
                        const folderKey = `month-${monthKey}`;
-            const isMonthOpen = archiveFolderOpenState.get(folderKey) ?? (year === sortedYears[0] && monthKey === sortedMonthKeys[0]);
+            const isMonthOpen = archiveFolderOpenState.get(folderKey) ?? false;
 
             // Сворачиваемая папка месяца
             html += `
