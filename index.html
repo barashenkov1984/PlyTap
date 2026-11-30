@@ -281,7 +281,7 @@
                 <div class="flex flex-wrap items-center justify-between gap-3 border-b border-slate-800 pb-4">
                     <div>
                         <span class="px-3 py-1 rounded-full bg-amber-500/15 text-amber-400 border border-amber-500/30 text-xs font-extrabold uppercase tracking-wider">
-                            Главное меню • PlyTap v7
+                            Главное меню • PlyTap v8
                         </span>
                         <h2 class="adaptive-title font-black text-white pt-1.5">Система точковки и контроля фанеры</h2>
                     </div>
@@ -473,6 +473,61 @@
                             </div>
                         </div>
 
+                                     </div>
+
+                    <!-- ВЫБОР ПОТОКА -->
+                    <div class="bg-slate-950 border border-slate-800 rounded-2xl p-3 flex flex-col gap-2">
+
+                        <div class="flex flex-wrap items-center justify-between gap-2">
+                            <div class="flex items-center gap-2">
+                                <i class="ph-bold ph-flow-arrow text-lg text-emerald-400"></i>
+
+                                <span class="text-sm font-extrabold text-white">
+                                    Поток
+                                </span>
+
+                                <span class="text-xs text-slate-400">
+                                    Обязательный выбор
+                                </span>
+                            </div>
+
+                            <span id="flowSelectionStatus"
+                                class="text-xs font-bold text-amber-400">
+                                Выберите поток
+                            </span>
+                        </div>
+
+                        <div class="grid grid-cols-2 sm:grid-cols-4 gap-2 bg-slate-900 p-1.5 rounded-xl border border-slate-800">
+
+                            <button type="button" id="flowBtn1"
+                                onclick="setFlow('1')"
+                                aria-pressed="false"
+                                class="py-2.5 px-2 rounded-lg text-sm font-extrabold text-slate-400">
+                                Поток 1
+                            </button>
+
+                            <button type="button" id="flowBtn2"
+                                onclick="setFlow('2')"
+                                aria-pressed="false"
+                                class="py-2.5 px-2 rounded-lg text-sm font-extrabold text-slate-400">
+                                Поток 2
+                            </button>
+
+                            <button type="button" id="flowBtn3"
+                                onclick="setFlow('3')"
+                                aria-pressed="false"
+                                class="py-2.5 px-2 rounded-lg text-sm font-extrabold text-slate-400">
+                                Поток 3
+                            </button>
+
+                            <button type="button" id="flowBtn4"
+                                onclick="setFlow('4')"
+                                aria-pressed="false"
+                                class="py-2.5 px-2 rounded-lg text-sm font-extrabold text-slate-400">
+                                Поток 4
+                            </button>
+
+                        </div>
                     </div>
                 </div>
 
@@ -1238,7 +1293,7 @@
     <div id="customDialogModal" class="fixed inset-0 z-50 hidden items-center justify-center bg-slate-950/80 backdrop-blur-sm p-4">
         <div class="bg-slate-900 border border-slate-700 rounded-2xl max-w-sm w-full p-5 shadow-2xl">
             <h4 id="customDialogTitle" class="text-base font-extrabold text-white mb-2">Подтверждение</h4>
-            <p id="customDialogMessage" class="text-sm text-slate-300 mb-5"></p>
+            <p id="customDialogMessage" class="text-sm text-slate-300 mb-5 whitespace-pre-line"></p>
             <div class="flex items-center justify-end gap-2.5">
                 <button type="button" id="customDialogCancelBtn" class="px-4 py-2 rounded-xl bg-slate-800 text-slate-300 text-xs font-bold">Отмена</button>
                 <button type="button" id="customDialogConfirmBtn" class="px-4 py-2 rounded-xl bg-amber-500 text-slate-950 text-xs font-extrabold">Подтвердить</button>
@@ -1900,6 +1955,8 @@
             operator: '',
             date: new Date().toISOString().slice(0, 10),
             shift: '1',
+            flow: '',
+            shiftParamsConfirmed: false,
             veneerThickness: '1,41',
             tuStandard: 'ТУ-Э',
             section: 'Рубашка 1,41 ТУ-Э',
@@ -1996,19 +2053,8 @@
         }
 
         async function saveFileRecordToIndexedDB(fileRecord) {
-            try {
-                const db = await openArchiveDB();
-                const tx = db.transaction(IDB_STORE_FILES, 'readwrite');
-                const store = tx.objectStore(IDB_STORE_FILES);
-                await new Promise((resolve, reject) => {
-                    const req = store.put(fileRecord);
-                    req.onsuccess = () => resolve();
-                    req.onerror = () => reject(req.error);
-                });
-            } catch (e) {
-                console.error('Error saving file to IndexedDB:', e);
-            }
-        }
+    await idbPut(IDB_STORE_FILES, fileRecord);
+}
 
         async function deleteFileRecordFromIndexedDB(fileId) {
             try {
@@ -2101,6 +2147,12 @@
                         ...parsed,
                         date: todayLocalISO, // Автоматически ставим сегодняшнюю дату при открытии
                         operator: (parsed.operator && authorizedOperators.includes(parsed.operator)) ? parsed.operator : '',
+                        flow: isValidFlow(parsed.flow) ? String(parsed.flow) : '',
+
+                        shiftParamsConfirmed: parsed.shiftParamsConfirmed === true &&
+                        isValidFlow(parsed.flow) &&
+                        authorizedOperators.includes(parsed.operator),
+
                         veneerThickness: vThick,
                         tuStandard: tuStd,
                         section: buildSectionTitle(vThick, tuStd),
@@ -2414,36 +2466,86 @@
             showToast('Установлена сегодняшняя дата', 'sky');
         }
 
-        function proceedToScreenWithShiftTimeCheck(targetScreenId) {
-            if (!isTimeMatchingShift(appState.shift)) {
-                const currentHHMM = formatCurrentTimeHHMM();
-                const shiftRangeText = appState.shift === '1' ? 'с 06:30 до 19:00' : 'с 18:30 до 07:00';
-                openCustomDialog(
-                    `Несоответствие времени (Смена ${appState.shift})`,
-                    `Текущее время (${currentHHMM}) не соответствует графику «Смена ${appState.shift}» (${shiftRangeText}). Продолжить работу с выбранной сменой?`,
-                    () => {
-                        goToScreen(targetScreenId);
-                    }
-                );
-                return;
-            }
-            goToScreen(targetScreenId);
-        }
+        function proceedToScreenWithShiftTimeCheck(targetScreenId, onProceed) {
+    const proceed = () => {
+        if (onProceed) onProceed();
+        goToScreen(targetScreenId);
+    };
 
-        function confirmShiftParamsAndOpenPanel2() {
-            if (!appState.operator || !appState.operator.trim()) {
-                showToast('Пожалуйста, выберите оператора на вкладке «Оператор»!', 'amber');
-                openOperatorSelectModal();
-                return;
-            }
+    if (!isTimeMatchingShift(appState.shift)) {
+        const currentHHMM = formatCurrentTimeHHMM();
 
+        const shiftRangeText = appState.shift === '1'
+            ? 'с 06:30 до 19:00'
+            : 'с 18:30 до 07:00';
+
+        openCustomDialog(
+            `Несоответствие времени (Смена ${appState.shift})`,
+            `Текущее время (${currentHHMM}) не соответствует графику «Смена ${appState.shift}» (${shiftRangeText}). Продолжить работу с выбранной сменой?`,
+            proceed
+        );
+
+        return;
+    }
+
+    proceed();
+}
+
+function confirmShiftParamsAndOpenPanel2() {
+    if (!appState.operator || !appState.operator.trim()) {
+        showToast('Пожалуйста, выберите оператора!', 'amber');
+        openOperatorSelectModal();
+        return;
+    }
+
+    if (!isValidFlow(appState.flow)) {
+        showToast('Пожалуйста, выберите поток от 1 до 4!', 'amber');
+        return;
+    }
+
+    if (!appState.date ||
+        !['1', '2'].includes(String(appState.shift))) {
+
+        showToast('Укажите дату и номер смены!', 'amber');
+        return;
+    }
+if (appState.accumulatedCycles.some(c =>
+    isValidFlow(c.flow) &&
+    String(c.flow) !== String(appState.flow))) {
+
+    showToast(
+        'В текущей смене есть данные другого потока. Сначала закройте смену.',
+        'amber'
+    );
+
+    return;
+}
+
+const summary = [
+    `Оператор: ${appState.operator}`,
+        `Дата: ${formatDateRU(appState.date)}`,
+        `Смена: ${appState.shift}`,
+        `Поток: ${appState.flow}`
+    ].join('\n');
+
+    openCustomDialog(
+        'Подтвердите параметры смены',
+        summary,
+        () => {
             verifyShiftDateOrPrompt(() => {
-                // Фиксируем дату начала смены в момент подтверждения Панели 1
-                appState.shiftStartDate = appState.date;
-                saveToStorage();
-                proceedToScreenWithShiftTimeCheck('screen-2');
+                proceedToScreenWithShiftTimeCheck('screen-2', () => {
+                    appState.shiftStartDate = appState.date;
+                    appState.shiftParamsConfirmed = true;
+                    saveToStorage();
+                });
             });
+        },
+        {
+            confirmText: 'Подтвердить',
+            cancelText: 'Редактировать'
         }
+    );
+}
 
         function openPanel2FromMenu() {
             if (!appState.operator || !appState.operator.trim()) {
@@ -2455,6 +2557,23 @@
         }
 
         function goToScreen(screenId) {
+    if (screenId === 'screen-2' &&
+        (!appState.shiftParamsConfirmed ||
+            !isValidFlow(appState.flow) ||
+            !appState.operator)) {
+
+        screenId = 'screen-0';
+
+        showToast(
+            'Подтвердите параметры смены на Панели 1.',
+            'amber'
+        );
+    }
+
+    if (screenId === 'screen-0' && appState.shiftParamsConfirmed) {
+        appState.shiftParamsConfirmed = false;
+        saveToStorage();
+    }
             if (typeof stopVoiceRecognition === 'function' && screenId !== 'screen-3') {
                 stopVoiceRecognition(false);
             }
@@ -2595,6 +2714,69 @@
             showToast(`Установлена Смена ${sVal}`, 'sky');
         }
 
+        function isValidFlow(value) {
+    return ['1', '2', '3', '4'].includes(String(value));
+}
+
+function setFlow(value) {
+    const newFlow = String(value);
+
+    if (!isValidFlow(newFlow)) return;
+
+    const hasOtherFlow = appState.accumulatedCycles.some(c =>
+        isValidFlow(c.flow) &&
+        String(c.flow) !== newFlow
+    );
+
+    const hasActiveTaps = ALL_DEFECT_KEYS.some(key =>
+        (Number(appState.currentRow.counts[key]) || 0) > 0
+    );
+
+    if (hasOtherFlow ||
+        (hasActiveTaps &&
+            isValidFlow(appState.flow) &&
+            String(appState.flow) !== newFlow)) {
+
+        showToast(
+            'Закройте текущую смену перед выбором другого потока.',
+            'amber'
+        );
+
+        return;
+    }
+
+    appState.flow = newFlow;
+    appState.shiftParamsConfirmed = false;
+
+    saveToStorage();
+    refreshWorkspaceUI();
+}
+
+function renderFlowButtons() {
+    for (const flow of ['1', '2', '3', '4']) {
+        const btn = document.getElementById('flowBtn' + flow);
+
+        if (!btn) continue;
+
+        const selected = appState.flow === flow;
+
+        btn.className =
+            'py-2.5 px-2 rounded-lg text-sm font-extrabold transition ' +
+            (selected
+                ? 'bg-emerald-500 text-slate-950 shadow'
+                : 'text-slate-400 hover:text-white hover:bg-slate-800');
+
+        btn.setAttribute('aria-pressed', String(selected));
+    }
+
+    const status = document.getElementById('flowSelectionStatus');
+
+    if (status) {
+        status.textContent = isValidFlow(appState.flow)
+            ? 'Выбран поток ' + appState.flow
+            : 'Выберите поток';
+    }
+}
         function setA2VeneerThickness(val) {
             appState.veneerThickness = val === '0,9' ? '0,9' : '1,41';
             appState.previewSheet = appState.veneerThickness;
@@ -2912,6 +3094,7 @@
                 operator: appState.operator || '',
                 date: appState.date,
                 shift: appState.shift,
+                flow: isValidFlow(appState.flow) ? String(appState.flow) : '',
                 veneerThickness: appState.veneerThickness,
                 tuStandard: appState.tuStandard,
                 section: appState.section,
@@ -3355,6 +3538,8 @@
                 }
             }
 
+            renderFlowButtons();
+
             const sortInputEl = document.getElementById('sortInput');
             const thickInputEl = document.getElementById('thicknessInput');
             if (sortInputEl && document.activeElement !== sortInputEl) sortInputEl.value = appState.sortVal || '';
@@ -3590,17 +3775,28 @@ if (cell) {
             const container = document.getElementById('quickPresetsContainer');
             if (!container) return;
 
-            const activeTu = appState.tuStandard === 'ТУ-Р' ? 'ТУ-Р' : 'ТУ-Э';
-            const allowedSorts = SORTS_BY_TU[activeTu] || SORTS_BY_TU['ТУ-Э'];
+           const activeTu = appState.tuStandard === 'ТУ-Р'
+    ? 'ТУ-Р' : 'ТУ-Э';
 
-            // Предлагаем ТОЛЬКО варианты, которые уже использовались на текущей смене
-            const shiftUsedMap = new Map();
-            const shiftCycles = appState.accumulatedCycles.filter(
-                c => String(c.shift) === String(appState.shift) && (!c.date || c.date === appState.date) && (!c.tuStandard || c.tuStandard === activeTu)
-            );
-            const sourceCycles = shiftCycles.length > 0
-                ? shiftCycles
-                : appState.accumulatedCycles.filter(c => !c.tuStandard || c.tuStandard === activeTu);
+const activeVeneer = appState.veneerThickness === '0,9'
+    ? '0,9' : '1,41';
+
+// Быстрый выбор для выбранной рубашки и качества ТУ.
+const shiftUsedMap = new Map();
+
+const matchesGroup = c =>
+    c.veneerThickness === activeVeneer &&
+    c.tuStandard === activeTu;
+
+const shiftCycles = appState.accumulatedCycles.filter(c =>
+    String(c.shift) === String(appState.shift) &&
+    (!c.date || c.date === appState.date) &&
+    matchesGroup(c)
+);
+
+const sourceCycles = shiftCycles.length > 0
+    ? shiftCycles
+    : appState.accumulatedCycles.filter(matchesGroup);
 
             for (let i = sourceCycles.length - 1; i >= 0; i--) {
                 const raw = (sourceCycles[i].sort || '').trim();
@@ -3616,7 +3812,7 @@ if (cell) {
             }
 
             const shiftPresets = Array.from(shiftUsedMap.values());
-            let html = `<span class="text-xs text-slate-400 mr-1 font-medium">Быстрый выбор (на смене • ${activeTu}):</span>`;
+            let html = `<span class="text-xs text-slate-400 mr-1 font-medium">Быстрый выбор (на смене • рубашка ${activeVeneer} • ${activeTu}):</span>`;
 
             if (shiftPresets.length > 0) {
                 shiftPresets.forEach(p => {
@@ -3639,13 +3835,22 @@ if (cell) {
                     `;
                 });
             } else {
-                html += `<span class="text-xs text-slate-500 italic">пока нет использованных на смене вариантов</span>`;
+                html += `<span class="text-xs text-slate-500 italic">пока нет вариантов для выбранной рубашки и качества ТУ</span>`;
             }
 
             container.innerHTML = html;
         }
 
         function confirmPanel2AndOpenWorkspace() {
+    if (!appState.shiftParamsConfirmed || !isValidFlow(appState.flow)) {
+        showToast(
+            'Подтвердите параметры смены на Панели 1.',
+            'amber'
+        );
+
+        goToScreen('screen-0');
+        return;
+    }
             if (!appState.operator || !appState.operator.trim()) {
                 showToast('Сначала выберите оператора на Панели 1!', 'amber');
                 goToScreen('screen-0');
@@ -3928,7 +4133,20 @@ if (cell) {
                 const shiftStartDateISO = appState.shiftStartDate || firstCyc.date || appState.date;
                 const dateFormatted = shiftStartDateISO.split('-').reverse().join('.');
                 const shiftNumber = appState.shift || firstCyc.shift || '1';
-                const fileName = `${dateFormatted}г.${shiftNumber}см.xlsx`;
+
+                const shiftFlow = String(firstCyc.flow || '');
+
+                const fileFlow = isValidFlow(shiftFlow) &&
+                 appState.accumulatedCycles.every(c =>
+                String(c.flow || '') === shiftFlow
+               )
+                ? shiftFlow
+                : '';
+
+                const flowSuffix = fileFlow ? `.${fileFlow}п` : '';
+
+                const fileName =
+                `${dateFormatted}г.${shiftNumber}см${flowSuffix}.xlsx`;
 
                 const totalSheets = appState.accumulatedCycles.reduce((a, c) => a + (Number(c.checked) || 0), 0);
                 const totalDefects = appState.accumulatedCycles.reduce((a, c) => a + (Number(c.sumAA) || 0), 0);
@@ -3945,6 +4163,7 @@ if (cell) {
                     operator: appState.operator || '',
                     date: shiftStartDateISO,
                     shift: shiftNumber,
+                    flow: fileFlow,
                     cyclesCount: appState.accumulatedCycles.length,
                     totalSheets,
                     totalDefects,
@@ -3952,15 +4171,17 @@ if (cell) {
                     base64: b64
                 };
 
-                if (existingIdx !== -1) {
-                    savedFiles[existingIdx] = fileRecord;
-                } else {
-                    savedFiles.unshift(fileRecord);
-                }
-                appState.currentShiftFileId = fileRecord.id;
-
                 await saveFileRecordToIndexedDB(fileRecord);
-                saveToStorage();
+
+if (existingIdx !== -1) {
+    savedFiles[existingIdx] = fileRecord;
+} else {
+    savedFiles.unshift(fileRecord);
+}
+
+appState.currentShiftFileId = fileRecord.id;
+
+saveToStorage();
                 refreshWorkspaceUI();
                 renderSavedFilesList();
 
@@ -4075,6 +4296,8 @@ function handleStartShiftFromMenu() {
             appState.accumulatedCycles = [];
             appState.currentShiftFileId = null;
             appState.shiftStartDate = null;
+            appState.flow = '';
+            appState.shiftParamsConfirmed = false;
             appState.sortVal = '';
             appState.thicknessVal = '';
             appState.currentRow = {
@@ -4328,33 +4551,89 @@ function handleStartShiftFromMenu() {
         }
 
         function handleImportExcel(event) {
-            const file = event.target.files ? event.target.files[0] : null;
-            if (!file) return;
-            const reader = new FileReader();
-            reader.onload = async function(e) {
-                const b64 = arrayBufferToBase64(e.target.result);
-                const newFileRec = {
-                    id: 'file_' + Date.now(),
-                    filename: file.name,
-                    createdAt: new Date().toLocaleString('ru-RU'),
-                    operator: appState.operator || '',
-                    date: appState.date,
-                    shift: appState.shift,
-                    cyclesCount: '-',
-                    totalSheets: '-',
-                    totalDefects: '-',
-                    base64: b64
-                };
-                savedFiles.unshift(newFileRec);
-                await saveFileRecordToIndexedDB(newFileRec);
-                saveToStorage();
-                renderSavedFilesList();
-                refreshWorkspaceUI();
-                showToast(`Файл «${file.name}» сохранен в базу IndexedDB`, 'sky');
-                event.target.value = '';
+    const file = event.target.files ? event.target.files[0] : null;
+    if (!file) return;
+
+    if (/^Дефектовка_\d{4}_\d{2}_.+\.xlsx$/i.test(file.name)) {
+        showToast(
+            'Загрузите Excel отдельной смены для накопления за месяц.',
+            'amber'
+        );
+        event.target.value = '';
+        return;
+    }
+
+    const reader = new FileReader();
+
+    reader.onload = async function(e) {
+        showPlyBusyOverlay(
+            'Импорт Excel...',
+            'Проверяем файл смены и обновляем месячные отчёты'
+        );
+
+        try {
+            const b64 = arrayBufferToBase64(e.target.result);
+
+            const meta = parseMetaFromExcelFilename(
+                file.name,
+                appState.date,
+                appState.shift
+            );
+
+            const newFileRec = {
+                id: 'file_' + Date.now(),
+                filename: file.name,
+                createdAt: new Date().toLocaleString('ru-RU'),
+                operator: appState.operator || '',
+                date: meta.dateISO,
+                shift: meta.shift,
+                flow: meta.flow,
+                cyclesCount: '-',
+                totalSheets: '-',
+                totalDefects: '-',
+                base64: b64
             };
-            reader.readAsArrayBuffer(file);
+
+            const cycles = await extractCyclesFromExcelFileRecord(
+                newFileRec, false
+            );
+
+            if (!cycles.length) {
+                showToast('В файле не найдены данные смены.', 'amber');
+                return;
+            }
+
+            await saveFileRecordToIndexedDB(newFileRec);
+            savedFiles.unshift(newFileRec);
+
+            saveToStorage();
+
+            showToast(`Файл «${file.name}» сохранён в архиве`, 'sky');
+
+            await rebuildMonthlyReportForKey(
+                newFileRec.date.slice(0, 7)
+            );
+
+            renderSavedFilesList();
+            refreshWorkspaceUI();
+
+        } catch (error) {
+            console.error('Ошибка импорта Excel:', error);
+            showToast('Не удалось импортировать Excel.', 'amber');
+
+        } finally {
+            hidePlyBusyOverlay();
+            event.target.value = '';
         }
+    };
+
+    reader.onerror = function() {
+        showToast('Не удалось прочитать Excel-файл.', 'amber');
+        event.target.value = '';
+    };
+
+    reader.readAsArrayBuffer(file);
+}
 // =========================================================================
         // 9.1. РЕЗЕРВНОЕ КОПИРОВАНИЕ И ВОССТАНОВЛЕНИЕ БАЗЫ (JSON-БЭКАП)
         // =========================================================================

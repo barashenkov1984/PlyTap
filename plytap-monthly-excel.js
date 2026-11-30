@@ -500,13 +500,14 @@ async function collectMonthlyExcelCycles(monthKey) {
         .map(file => ({
             file,
             meta: parseMetaFromExcelFilename(
-                file.filename, file.date, file.shift
+                file.filename, file.date, file.shift, file.flow
             )
         }))
         .filter(item => item.meta.dateISO.slice(0, 7) === monthKey)
         .sort((a, b) =>
             a.meta.dateISO.localeCompare(b.meta.dateISO) ||
-            a.meta.shift.localeCompare(b.meta.shift)
+            a.meta.shift.localeCompare(b.meta.shift) ||
+            a.meta.flow.localeCompare(b.meta.flow)
         );
 
     const result = [];
@@ -518,8 +519,8 @@ async function collectMonthlyExcelCycles(monthKey) {
 
         // Исключаем повторные записи и копии файлов одной смены.
         const contentKey = file.base64
-            ? meta.dateISO + '_' + meta.shift + '_' + file.base64
-            : null;
+    ? meta.dateISO + '_' + meta.shift + '_' + meta.flow + '_' + file.base64
+    : null;
 
         if (usedIds.has(file.id) ||
             (contentKey && usedContents.has(contentKey))) continue;
@@ -575,13 +576,20 @@ async function collectMonthlyExcelCycles(monthKey) {
             });
         }
 
-               for (const cycle of cycles) {
-            if (Array.isArray(cycle.namedDefects)) {
+            for (const cycle of cycles) {
+    if (!(Number(cycle.checked) > 0)) continue;
+
+    const flow = isValidFlow(cycle.flow)
+        ? String(cycle.flow)
+        : meta.flow;
+
+    if (Array.isArray(cycle.namedDefects)) {
                 result.push({
-                    ...cycle,
-                    date: meta.dateISO,
-                    shift: meta.shift
-                });
+    ...cycle,
+    date: meta.dateISO,
+    shift: meta.shift,
+    flow
+});
                 continue;
             }
 
@@ -599,20 +607,51 @@ async function collectMonthlyExcelCycles(monthKey) {
                 ])
             );
 
-            result.push({
-                ...cycle,
-                date: meta.dateISO,
-                shift: meta.shift,
-                defectTitles
-            });
+           result.push({
+    ...cycle,
+    date: meta.dateISO,
+    shift: meta.shift,
+    flow,
+    defectTitles
+});
         }
     }
 
     return result;
 }
 
-// Формирование и сохранение месячного файла.
-async function rebuildMonthlyExcelForKey(monthKey) {
+// Формирование Excel и расчёт итогов для выбранного набора циклов.
+async function buildMonthlyExcelReportData(cycles, excelFilename, now) {
+    const buffer = await buildMonthlyExcelWorkbookBuffer(cycles);
+
+    const totalSheets = cycles.reduce((sum, c) =>
+        sum + Number(c.checked || 0), 0);
+
+    const totalDefects = cycles.reduce((sum, c) =>
+        sum + getPlytapCycleDefects(c).reduce((n, defect) =>
+            n + (Number(defect.count) || 0), 0), 0);
+
+    const shifts = new Set(
+        cycles.map(c => `${c.date}_${c.shift}_${c.flow || ''}`)
+    );
+
+    return {
+        shiftsCount: shifts.size,
+        cyclesCount: cycles.length,
+        totalSheets,
+        totalDefects,
+        goodPct: totalSheets > 0
+            ? (totalSheets - totalDefects) / totalSheets * 100
+            : 0,
+        excelFilename,
+        excelBase64: arrayBufferToBase64(buffer),
+        excelUpdatedAt: now,
+        excelError: ''
+    };
+}
+
+// Формирование общего месячного Excel и Excel по потокам.
+async function rebuildMonthlyExcelForKey(monthKey, preparedCycles = null, saveReport = true) {
     if (!/^\d{4}-(0[1-9]|1[0-2])$/.test(monthKey)) return null;
 
     const [year, month] = monthKey.split('-');
@@ -623,7 +662,7 @@ async function rebuildMonthlyExcelForKey(monthKey) {
     );
 
     try {
-        const cycles = await collectMonthlyExcelCycles(monthKey);
+        const cycles = preparedCycles ?? await collectMonthlyExcelCycles(monthKey);
 
         if (!cycles.length) {
             if (previous) {
@@ -632,29 +671,48 @@ async function rebuildMonthlyExcelForKey(monthKey) {
                     excelBase64: '',
                     excelFilename: '',
                     excelUpdatedAt: '',
-                    excelError: ''
+                    excelError: '',
+                    flowReports: {}
                 });
             }
 
             return null;
         }
 
-        const buffer = await buildMonthlyExcelWorkbookBuffer(cycles);
-
-        const totalSheets = cycles.reduce((sum, c) =>
-            sum + Number(c.checked || 0), 0);
-
-                const totalDefects = cycles.reduce((sum, c) =>
-            sum + getPlytapCycleDefects(c).reduce((n, defect) =>
-                n + (Number(defect.count) || 0), 0), 0);
-
-        const shifts = new Set(
-            cycles.map(c => c.date + '_' + c.shift)
-        );
-
         const now = new Date().toLocaleString('ru-RU');
 
-        // Сохраняем файл в существующей базе месячных отчётов.
+        const overallExcel = await buildMonthlyExcelReportData(
+            cycles,
+            `Дефектовка_${year}_${monthFolder}.xlsx`,
+            now
+        );
+
+        const flowReports = {};
+
+        for (const flow of ['1', '2', '3', '4']) {
+            const flowCycles = cycles.filter(c => c.flow === flow);
+
+            if (!flowCycles.length) continue;
+
+            const flowExcel = await buildMonthlyExcelReportData(
+                flowCycles,
+                `Дефектовка_${year}_${monthFolder}_Поток_${flow}.xlsx`,
+                now
+            );
+
+            flowReports[flow] = {
+                ...previous?.flowReports?.[flow],
+                flow,
+                monthKey,
+                year,
+                month,
+                monthFolder,
+                folderPath:
+                    `${year} / ${monthFolder} / 0${flow}_Итого_за_месяц_графики_Поток_${flow}`,
+                ...flowExcel
+            };
+        }
+
         const record = {
             charts: [],
             chartsPdfBase64: '',
@@ -662,35 +720,19 @@ async function rebuildMonthlyExcelForKey(monthKey) {
             updatedAt: now,
 
             ...previous,
-
             monthKey,
             year,
             month,
             monthFolder,
-
             folderPath:
                 `${year} / ${monthFolder} / 00_Итого_за_месяц_графики`,
 
-            shiftsCount: shifts.size,
-            cyclesCount: cycles.length,
-            totalSheets,
-            totalDefects,
-
-            goodPct: totalSheets > 0
-                ? (totalSheets - totalDefects) / totalSheets * 100
-                : 0,
-
-            excelFilename:
-                `Дефектовка_${year}_${monthFolder}.xlsx`,
-
-            excelBase64: arrayBufferToBase64(buffer),
-            excelUpdatedAt: now,
-            excelError: ''
+            ...overallExcel,
+            flowReports
         };
 
-        await saveMonthlyReportToDB(record);
-
-        return record;
+        if (saveReport) await saveMonthlyReportToDB(record);
+return record;
 
     } catch (error) {
         console.error('Ошибка месячного Excel:', error);
@@ -702,16 +744,12 @@ async function rebuildMonthlyExcelForKey(monthKey) {
                     excelError: String(error.message || error)
                 });
             } catch (saveError) {
-                console.error(
-                    'Ошибка сохранения статуса Excel:',
-                    saveError
-                );
+                console.error('Ошибка сохранения статуса Excel:', saveError);
             }
         }
 
         showToast(
-            'Не удалось обновить месячный Excel. ' +
-            'Повторите пересчёт из архива.',
+            'Не удалось обновить месячный Excel. Повторите пересчёт из архива.',
             'amber'
         );
 

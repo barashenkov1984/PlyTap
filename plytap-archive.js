@@ -51,11 +51,13 @@ function downloadPdfFromBase64(b64, filename) {
 
 // ------------------- 2. ПАРСИНГ .XLSX (ЕСЛИ НЕТ СЫРЫХ ЦИКЛОВ) -------------------
 
-function parseMetaFromExcelFilename(filename, fallbackDate, fallbackShift) {
+function parseMetaFromExcelFilename(filename, fallbackDate, fallbackShift, fallbackFlow = '') {
     let dateISO = fallbackDate || new Date().toISOString().slice(0, 10);
     let shift = String(fallbackShift || '1');
+    let flow = isValidFlow(fallbackFlow) ? String(fallbackFlow) : '';
+    const name = String(filename || '');
 
-    const m = String(filename || '').match(/(\d{1,2})[.\-_](\d{1,2})[.\-_](\d{2,4})/);
+    const m = name.match(/(\d{1,2})[.\-_](\d{1,2})[.\-_](\d{2,4})/);
     if (m) {
         const dd = m[1].padStart(2, '0');
         const mm = m[2].padStart(2, '0');
@@ -63,10 +65,14 @@ function parseMetaFromExcelFilename(filename, fallbackDate, fallbackShift) {
         if (yy.length === 2) yy = '20' + yy;
         dateISO = `${yy}-${mm}-${dd}`;
     }
-    const s = String(filename || '').match(/(\d+)\s*см/i);
+
+    const s = name.match(/(\d+)\s*см/i);
     if (s) shift = s[1];
 
-    return { dateISO, shift };
+    const p = name.match(/\d+\s*см[.\s_-]+([1-4])\s*п(?=[.\s_(-]|$)/i);
+    if (p) flow = p[1];
+
+    return { dateISO, shift, flow };
 }
 
 function extractExcelCellNumeric(cellVal) {
@@ -185,9 +191,19 @@ function getPlytapImportDefectColumns(ws) {
 
     return columns;
 }
-async function extractCyclesFromExcelFileRecord(fileRecord) {
+async function extractCyclesFromExcelFileRecord(fileRecord, saveRecovered = true) {
+    const parsedMeta = parseMetaFromExcelFilename(
+        fileRecord.filename,
+        fileRecord.date,
+        fileRecord.shift,
+        fileRecord.flow
+    );
+
     if (Array.isArray(fileRecord.cycles) && fileRecord.cycles.length > 0) {
-        return fileRecord.cycles;
+        return fileRecord.cycles.map(cycle => ({
+            ...cycle,
+            flow: isValidFlow(cycle.flow) ? String(cycle.flow) : parsedMeta.flow
+        }));
     }
     if (!fileRecord.base64 || typeof ExcelJS === 'undefined') return [];
 
@@ -196,7 +212,6 @@ async function extractCyclesFromExcelFileRecord(fileRecord) {
         const wb = new ExcelJS.Workbook();
         await wb.xlsx.load(bytes);
 
-        const parsedMeta = parseMetaFromExcelFilename(fileRecord.filename, fileRecord.date, fileRecord.shift);
         const cycles = [];
 
         wb.eachSheet((ws) => {
@@ -244,6 +259,7 @@ async function extractCyclesFromExcelFileRecord(fileRecord) {
                     id: `imp_${fileRecord.id}_${veneer}_${rowNumber}`,
                     date: parsedMeta.dateISO,
                     shift: parsedMeta.shift,
+                    flow: parsedMeta.flow,
                     operator: fileRecord.operator || '',
                     veneerThickness: veneer,
                     tuStandard: currentTu,
@@ -264,12 +280,13 @@ async function extractCyclesFromExcelFileRecord(fileRecord) {
             fileRecord.cycles = cycles;
             fileRecord.date = parsedMeta.dateISO;
             fileRecord.shift = parsedMeta.shift;
+            fileRecord.flow = parsedMeta.flow;
             if (fileRecord.cyclesCount === '-' || !fileRecord.cyclesCount) {
                 fileRecord.cyclesCount = cycles.length;
                 fileRecord.totalSheets = cycles.reduce((a, c) => a + c.checked, 0);
                 fileRecord.totalDefects = cycles.reduce((a, c) => a + c.sumAA, 0);
             }
-            await saveFileRecordToIndexedDB(fileRecord);
+            if (saveRecovered) await saveFileRecordToIndexedDB(fileRecord);
         }
 
         return cycles;
@@ -281,88 +298,144 @@ async function extractCyclesFromExcelFileRecord(fileRecord) {
 
 // ------------------- 3. НАКОПЛЕНИЕ ЗА МЕСЯЦ (00_Итого_за_месяц_графики) -------------------
 
-async function collectAllCyclesForMonth(monthKey, extraShiftCycles = [], excludeFileId = null) {
-    const allCycles = [];
-    const usedFileIds = new Set();
+async function collectAllCyclesForMonth(monthKey, extraShiftCycles = [], currentFileId = null) {
+    const allCycles = await collectMonthlyExcelCycles(monthKey);
 
-    // 1. Берем циклы из уже сохранённых отчётов смен
-    for (const rep of savedShiftReports) {
-        if (rep.monthKey === monthKey && rep.fileId !== excludeFileId && Array.isArray(rep.cycles) && rep.cycles.length > 0) {
-            allCycles.push(...rep.cycles);
-            if (rep.fileId) usedFileIds.add(rep.fileId);
-        }
-    }
-
-    // 2. Подхватываем смены из savedFiles, если по ним ещё нет записи в shift_reports
-    for (const f of savedFiles) {
-        if (!f || f.id === excludeFileId || usedFileIds.has(f.id)) continue;
-        const meta = parseMetaFromExcelFilename(f.filename, f.date, f.shift);
-        if (meta.dateISO.slice(0, 7) !== monthKey) continue;
-        const cycs = await extractCyclesFromExcelFileRecord(f);
-        if (cycs.length > 0) {
-            allCycles.push(...cycs);
-            usedFileIds.add(f.id);
-        }
-    }
-
-    // 3. Добавляем текущую закрываемую смену
-    if (Array.isArray(extraShiftCycles) && extraShiftCycles.length > 0) {
+    // Текущая смена обычно уже находится в savedFiles.
+    // Добавляем её отдельно только при отсутствии сохранённого файла.
+    if (extraShiftCycles.length &&
+        !savedFiles.some(f => f.id === currentFileId)) {
         allCycles.push(...extraShiftCycles);
     }
 
     return allCycles;
 }
 
-    async function rebuildMonthlyReportForKey(monthKey, silent = false, refreshExcel = true) {
-    if (!monthKey || !/^\d{4}-\d{2}$/.test(monthKey)) return null;
+function buildMonthlyChartsData(cycles, periodLabel, pdfFilename, flow = '') {
+    let charts = [];
 
-    if (refreshExcel) {
-        await rebuildMonthlyExcelForKey(monthKey);
+    try {
+        charts = generateMonthSummaryChartsBundle(cycles, periodLabel);
+
+        if (flow) {
+            charts = charts.map(chart => ({
+                ...chart,
+                filename: chart.filename.replace(/\.png$/i, `_Поток_${flow}.png`)
+            }));
+        }
+
+        const chartsPdf = charts.length
+            ? combineChartsToPdf(charts)
+            : null;
+
+        return {
+            charts,
+            chartsPdfBase64: chartsPdf ? chartsPdf.base64 : '',
+            chartsPdfFilename: chartsPdf ? pdfFilename : '',
+            chartsError: ''
+        };
+
+    } catch (error) {
+        console.error('Ошибка формирования графиков:', error);
+
+        return {
+            charts,
+            chartsPdfBase64: '',
+            chartsPdfFilename: '',
+            chartsError: String(error.message || error)
+        };
     }
+}
 
-    const [year, month] = monthKey.split('-');
-    const monthFolder = PLYTAP_MONTH_FOLDERS[month] || `${month}_Месяц`;
-    const monthDisplayLabel = `${year} / ${monthFolder}`;
+async function rebuildMonthlyReportForKey(monthKey, silent = false) {
+    if (!/^\d{4}-(0[1-9]|1[0-2])$/.test(monthKey)) return null;
 
-    const allMonthCycles = await collectAllCyclesForMonth(monthKey);
+    try {
+        const allMonthCycles = await collectMonthlyExcelCycles(monthKey);
 
-    if (allMonthCycles.length === 0) {
-        await idbDelete(IDB_STORE_MONTHLY_REPORTS, monthKey);
-        savedMonthlyReports = savedMonthlyReports.filter(m => m.monthKey !== monthKey);
+        if (!allMonthCycles.length) {
+            await idbDelete(IDB_STORE_MONTHLY_REPORTS, monthKey);
+
+            savedMonthlyReports = savedMonthlyReports.filter(
+                m => m.monthKey !== monthKey
+            );
+
+            return null;
+        }
+
+        // Excel и графики рассчитываем из одного набора циклов.
+        const excelRecord = await rebuildMonthlyExcelForKey(
+            monthKey, allMonthCycles, false
+        );
+
+        if (!excelRecord) return null;
+
+        const { year, monthFolder } = excelRecord;
+        const monthLabel = `${year} / ${monthFolder}`;
+        const now = new Date().toLocaleString('ru-RU');
+
+        const overallCharts = buildMonthlyChartsData(
+            allMonthCycles,
+            monthLabel,
+            `Итого_графики_${monthFolder}_${year}.pdf`
+        );
+
+        const flowReports = {};
+
+        for (const [flow, flowRecord] of Object.entries(excelRecord.flowReports)) {
+            const flowCycles = allMonthCycles.filter(
+                c => c.flow === flow
+            );
+
+            flowReports[flow] = {
+                ...flowRecord,
+                updatedAt: now,
+                ...buildMonthlyChartsData(
+                    flowCycles,
+                    `${monthLabel} / Поток ${flow}`,
+                    `Итого_графики_${monthFolder}_${year}_Поток_${flow}.pdf`,
+                    flow
+                )
+            };
+        }
+
+        const monthRecord = {
+            ...excelRecord,
+            ...overallCharts,
+            updatedAt: now,
+            flowReports
+        };
+
+        // Сохраняем общий отчёт и отчёты активных потоков вместе.
+        await saveMonthlyReportToDB(monthRecord);
+
+        const hasChartError = monthRecord.chartsError ||
+            Object.values(flowReports).some(r => r.chartsError);
+
+        if (hasChartError) {
+            showToast(
+                'Excel сохранён, но часть графиков не сформирована. Повторите обновление.',
+                'amber'
+            );
+        } else if (!silent) {
+            showToast(
+                `Отчёты за ${monthFolder} ${year} обновлены (${monthRecord.shiftsCount} см.)`,
+                'emerald'
+            );
+        }
+
+        return monthRecord;
+
+    } catch (error) {
+        console.error('Ошибка накопительного отчёта месяца:', error);
+
+        showToast(
+            'Не удалось обновить отчёты месяца. Повторите пересчёт из архива.',
+            'amber'
+        );
+
         return null;
     }
-
-    const shiftsSet = new Set(allMonthCycles.map(c => `${c.date || ''}_см${c.shift || '1'}`));
-    const totalSheets = allMonthCycles.reduce((a, c) => a + (Number(c.checked) || 0), 0);
-    const totalDefects = allMonthCycles.reduce((a, c) => a + (Number(c.sumAA) || 0), 0);
-    const goodPct = totalSheets > 0 ? ((totalSheets - totalDefects) / totalSheets) * 100 : 0;
-
-    const monthCharts = generateMonthSummaryChartsBundle(allMonthCycles, monthDisplayLabel);
-    const chartsPdf = monthCharts.length > 0 ? combineChartsToPdf(monthCharts) : null;
-
-       const monthRecord = {
-        ...savedMonthlyReports.find(m => m.monthKey === monthKey),
-        monthKey,
-        year,
-        month,
-        monthFolder,
-        folderPath: `${year} / ${monthFolder} / 00_Итого_за_месяц_графики`,
-        updatedAt: new Date().toLocaleString('ru-RU'),
-        shiftsCount: shiftsSet.size,
-        cyclesCount: allMonthCycles.length,
-        totalSheets,
-        totalDefects,
-        goodPct,
-        charts: monthCharts,
-        chartsPdfBase64: chartsPdf ? chartsPdf.base64 : '',
-        chartsPdfFilename: `Итого_графики_${monthFolder}_${year}.pdf`
-    };
-
-    await saveMonthlyReportToDB(monthRecord);
-    if (!silent) {
-        showToast(`Накопительные графики за ${monthFolder} ${year} обновлены (${shiftsSet.size} см.)`, 'emerald');
-    }
-    return monthRecord;
 }
 
 // ------------------- 4. ЗАКРЫТИЕ СМЕНЫ: ПАПКА PNG + АНАЛИТ. PDF + МЕСЯЦ -------------------
@@ -375,33 +448,61 @@ async function buildAndStoreShiftPackage(cycles, metaOptions = {}, autoDownloadP
     const shiftNum = String(metaOptions.shiftNum || (cleanCycles[0] && cleanCycles[0].shift) || appState.shift || '1');
     const operatorStr = metaOptions.operator || (cleanCycles[0] && cleanCycles[0].operator) || appState.operator || '';
     const fileId = metaOptions.fileId || appState.currentShiftFileId || ('shift_' + Date.now());
-    const excelFileName = metaOptions.excelFileName || `${plyFormatDateRuShort(dateISO)}г.${shiftNum}см.xlsx`;
+    const firstFlow = String(cleanCycles[0].flow || '');
 
-    // Гарантируем, что в каждом цикле прописаны дата и смена этой смены
-    cleanCycles.forEach(c => {
-        c.date = dateISO;
-        c.shift = shiftNum;
-        if (!c.operator && operatorStr) c.operator = operatorStr;
-    });
+const commonFlow = isValidFlow(firstFlow) &&
+    cleanCycles.every(c => String(c.flow || '') === firstFlow)
+    ? firstFlow
+    : '';
 
-    const folderMeta = buildFolderMeta(dateISO, shiftNum);
-        const periodLabel = `${folderMeta.dateRu} см.${shiftNum}`;
+const flow = parseMetaFromExcelFilename(
+    metaOptions.excelFileName,
+    dateISO,
+    shiftNum,
+    isValidFlow(metaOptions.flow) ? metaOptions.flow : commonFlow
+).flow;
 
-    // Формируем месячный Excel при завершении смены.
-    await rebuildMonthlyExcelForKey(folderMeta.monthKey);
+const flowSuffix = flow ? `_п${flow}` : '';
+const excelSuffix = flow ? `.${flow}п` : '';
 
-    // 1. Все циклы месяца для графика динамики между сменами
-    const monthAllCycles = await collectAllCyclesForMonth(folderMeta.monthKey, cleanCycles, fileId);
+const excelFileName = metaOptions.excelFileName ||
+    `${plyFormatDateRuShort(dateISO)}г.${shiftNum}см${excelSuffix}.xlsx`;
+
+// Сохраняем дату, смену и поток в циклах отчёта
+cleanCycles.forEach(c => {
+    c.date = dateISO;
+    c.shift = shiftNum;
+    if (!isValidFlow(c.flow) && flow) c.flow = flow;
+    if (!c.operator && operatorStr) c.operator = operatorStr;
+});
+
+const folderMeta = buildFolderMeta(dateISO, shiftNum, flow);
+
+const periodLabel = `${folderMeta.dateRu} см.${shiftNum}${flow ? ' • Поток ' + flow : ''}`;
+
+    // Обновляем месячные Excel и графики по всем активным потокам.
+await rebuildMonthlyReportForKey(folderMeta.monthKey, true);
+
+// 1. Циклы месяца для графика динамики между сменами
+let monthAllCycles = cleanCycles;
+
+try {
+    monthAllCycles = await collectAllCyclesForMonth(
+        folderMeta.monthKey, cleanCycles, fileId
+    );
+} catch (error) {
+    console.error('Ошибка сбора данных для динамики смены:', error);
+}
 
     // 2. Графики смены (PNG) и сборный PDF из графиков
     const shiftCharts = generateShiftChartsBundle(cleanCycles, periodLabel, monthAllCycles);
     const chartsPdf = shiftCharts.length > 0 ? combineChartsToPdf(shiftCharts) : null;
 
     // 3. Аналитический PDF-отчёт за смену (порт monthly_report.py)
-    const analyticalPdfFilename = `Отчет_по_дефектовке_${folderMeta.dateRu}_см${shiftNum}.pdf`;
+    const analyticalPdfFilename = `Отчет_по_дефектовке_${folderMeta.dateRu}_см${shiftNum}${flowSuffix}.pdf`;
     const analyticalPdf = await generateAnalyticalPdfReport(cleanCycles, {
         isMonthly: false,
-        periodTitle: `${folderMeta.dateRu} (Смена ${shiftNum})`,
+        periodTitle: `${folderMeta.dateRu} (Смена ${shiftNum}${flow ? `, поток ${flow}` : ''})`,
         operator: operatorStr,
         sourceLabel: excelFileName
     });
@@ -417,6 +518,7 @@ async function buildAndStoreShiftPackage(cycles, metaOptions = {}, autoDownloadP
         operator: operatorStr,
         date: dateISO,
         shift: shiftNum,
+        flow,
         year: folderMeta.year,
         month: folderMeta.month,
         monthKey: folderMeta.monthKey,
@@ -431,15 +533,13 @@ async function buildAndStoreShiftPackage(cycles, metaOptions = {}, autoDownloadP
         cycles: cleanCycles,
         charts: shiftCharts,
         chartsPdfBase64: chartsPdf ? chartsPdf.base64 : '',
-        chartsPdfFilename: `Графики_${folderMeta.dateRu}_см${shiftNum}.pdf`,
+        chartsPdfFilename: `Графики_${folderMeta.dateRu}_см${shiftNum}${flowSuffix}.pdf`,
         analyticalPdfBase64: analyticalPdf ? analyticalPdf.base64 : '',
         analyticalPdfFilename
     };
 
     await saveShiftReportToDB(reportRecord);
 
-    // 4. Обновляем накопительные графики за весь месяц
-        await rebuildMonthlyReportForKey(folderMeta.monthKey, true, false);
 
     // 5. Скачиваем аналитический PDF смены с небольшой задержкой после .xlsx
     if (autoDownloadPdf && reportRecord.analyticalPdfBase64) {
@@ -475,7 +575,8 @@ async function finalizeShiftReportsPackage() {
                 shiftNum,
                 operator: appState.operator || firstCyc.operator || '',
                 fileId,
-                excelFileName: savedRec ? savedRec.filename : `${plyFormatDateRuShort(dateISO)}г.${shiftNum}см.xlsx`
+                flow: savedRec ? savedRec.flow : '',
+               excelFileName: savedRec ? savedRec.filename : ''
             },
             true
         );
@@ -508,12 +609,13 @@ async function generateReportsForExistingFile(fileId) {
             showToast('В этом Excel-файле не найдено строк с проверенными листами!', 'amber');
             return;
         }
-        const meta = parseMetaFromExcelFilename(f.filename, f.date, f.shift);
+        const meta = parseMetaFromExcelFilename(f.filename, f.date, f.shift, f.flow);
         const rep = await buildAndStoreShiftPackage(
             cycles,
             {
                 dateISO: meta.dateISO,
                 shiftNum: meta.shift,
+                flow: meta.flow,
                 operator: f.operator || '',
                 fileId: f.id,
                 excelFileName: f.filename
@@ -570,25 +672,66 @@ async function shareShiftChartsPdfToMax(reportId) {
     await sharePdfToMax(rep.chartsPdfBase64, rep.chartsPdfFilename, text);
 }
 
-async function shareMonthChartsPdfToMax(monthKey) {
-    const m = savedMonthlyReports.find(x => x.monthKey === monthKey);
+function getMonthlyArchiveReport(monthKey, flow = '') {
+    const monthReport = savedMonthlyReports.find(
+        m => m.monthKey === monthKey
+    );
+
+    if (!monthReport) return null;
+
+    return flow
+        ? monthReport.flowReports?.[String(flow)] || null
+        : monthReport;
+}
+
+function downloadMonthChartsPdf(monthKey, flow = '') {
+    const report = getMonthlyArchiveReport(monthKey, flow);
+
+    if (!report || !report.chartsPdfBase64) {
+        showToast('Сначала обновите графики месяца', 'amber');
+        return;
+    }
+
+    downloadPdfFromBase64(
+        report.chartsPdfBase64,
+        report.chartsPdfFilename
+    );
+
+    showToast(`Скачивание ${report.chartsPdfFilename}`, 'emerald');
+}
+
+async function shareMonthChartsPdfToMax(monthKey, flow = '') {
+    const m = getMonthlyArchiveReport(monthKey, flow);
+
     if (!m || !m.chartsPdfBase64) {
         showToast('Сначала нажмите «Обновить» для расчёта графиков месяца', 'amber');
         return;
     }
-    const text = `Итоговые графики за месяц (${m.monthFolder} ${m.year})\nСмен: ${m.shiftsCount}, Проверено: ${m.totalSheets} л., Брак: ${m.totalDefects} л., Годных: ${m.goodPct.toFixed(2)}%`;
-    await sharePdfToMax(m.chartsPdfBase64, m.chartsPdfFilename, text);
+
+    const flowLabel = flow ? ` / Поток ${flow}` : '';
+
+    const text = `Итоговые графики за месяц (${m.monthFolder} ${m.year}${flowLabel})\nСмен: ${m.shiftsCount}, Проверено: ${m.totalSheets} л., Брак: ${m.totalDefects} л., Годных: ${m.goodPct.toFixed(2)}%`;
+
+    await sharePdfToMax(
+        m.chartsPdfBase64,
+        m.chartsPdfFilename,
+        text
+    );
 }
 
 // Скачивание актуального месячного Excel.
-async function downloadMonthlyExcel(monthKey) {
+async function downloadMonthlyExcel(monthKey, flow = '') {
     showPlyBusyOverlay(
         'Формирование месячного Excel...',
         'Суммируем сохранённые смены выбранного месяца'
     );
 
     try {
-        const report = await rebuildMonthlyExcelForKey(monthKey);
+        const monthReport = await rebuildMonthlyReportForKey(monthKey, true);
+
+const report = flow
+    ? monthReport?.flowReports?.[String(flow)]
+    : monthReport;
 
         if (!report || !report.excelBase64 || !report.excelFilename) {
             showToast(
@@ -629,32 +772,48 @@ async function rebuildMonthlyReportInteractive(monthKey) {
     }
 }
 
-async function generateAndActionMonthlyAnalyticalPdf(monthKey, sendToMax = false) {
+async function generateAndActionMonthlyAnalyticalPdf(monthKey, sendToMax = false, flow = '') {
     const [year, month] = monthKey.split('-');
     const monthFolder = PLYTAP_MONTH_FOLDERS[month] || `${month}_Месяц`;
     const monthNameClean = monthFolder.replace(/^\d+_/, '').toLowerCase();
 
+    const flowLabel = flow ? ` / Поток ${flow}` : '';
+    const flowSuffix = flow ? `_Поток_${flow}` : '';
+
     showPlyBusyOverlay(
-        `Аналитический PDF за ${monthNameClean} ${year}...`,
-        'Собираем все смены месяца, строим 8 графиков и сводные таблицы'
+        `Аналитический PDF за ${monthNameClean} ${year}${flowLabel}...`,
+        'Собираем смены, строим графики и сводные таблицы'
     );
 
     try {
         const allMonthCycles = await collectAllCyclesForMonth(monthKey);
-        if (allMonthCycles.length === 0) {
-            showToast('Нет данных за этот месяц для построения PDF!', 'amber');
+
+        const reportCycles = flow
+            ? allMonthCycles.filter(c => c.flow === String(flow))
+            : allMonthCycles;
+
+        if (!reportCycles.length) {
+            showToast('Нет данных для построения отчёта!', 'amber');
             return;
         }
-        const pdf = await generateAnalyticalPdfReport(allMonthCycles, {
+
+        const pdf = await generateAnalyticalPdfReport(reportCycles, {
             isMonthly: true,
-            periodTitle: `${monthNameClean} ${year}`,
-            sourceLabel: `Архив PlyTap (${monthFolder} ${year})`
+            periodTitle: `${monthNameClean} ${year}${flowLabel}`,
+            sourceLabel: `Архив PlyTap (${monthFolder} ${year}${flowLabel})`
         });
+
         if (!pdf) return;
 
-        const filename = `Отчет_по_дефектовке_${monthNameClean}_${year}.pdf`;
+        const filename =
+            `Отчет_по_дефектовке_${monthNameClean}_${year}${flowSuffix}.pdf`;
+
         if (sendToMax) {
-            await sharePdfToMax(pdf.blob, filename, `Месячный аналитический отчёт PlyTap — ${monthNameClean} ${year}`);
+            await sharePdfToMax(
+                pdf.blob,
+                filename,
+                `Месячный аналитический отчёт PlyTap — ${monthNameClean} ${year}${flowLabel}`
+            );
         } else {
             downloadPdfFromBase64(pdf.base64, filename);
             showToast(`Скачан месячный отчёт: ${filename}`, 'emerald');
@@ -669,7 +828,7 @@ async function generateAndActionMonthlyAnalyticalPdf(monthKey, sendToMax = false
 
 // ------------------- 6. МОДАЛЬНОЕ ОКНО ПРОСМОТРА ПАПКИ ГРАФИКОВ -------------------
 
-function openArchiveFolderModal(type, keyId) {
+function openArchiveFolderModal(type, keyId, flow = '') {
     let folderData = null;
     if (type === 'shift') {
         const rep = savedShiftReports.find(r => r.id === keyId);
@@ -686,20 +845,22 @@ function openArchiveFolderModal(type, keyId) {
             analyticalPdfFilename: rep.analyticalPdfFilename
         };
     } else if (type === 'month') {
-        const m = savedMonthlyReports.find(x => x.monthKey === keyId);
-        if (!m) return;
-        folderData = {
-            type: 'month',
-            id: m.monthKey,
-            path: m.folderPath,
-            subtitle: `Накопление за месяц • Смен: ${m.shiftsCount} • Проверено: ${m.totalSheets} л. • Брак: ${m.totalDefects} л. • Годных: ${m.goodPct.toFixed(2)}%`,
-            charts: m.charts || [],
-            chartsPdfBase64: m.chartsPdfBase64,
-            chartsPdfFilename: m.chartsPdfFilename,
-            analyticalPdfBase64: '',
-            analyticalPdfFilename: ''
-        };
-    }
+    const m = getMonthlyArchiveReport(keyId, flow);
+    if (!m) return;
+
+    folderData = {
+        type: 'month',
+        id: keyId,
+        flow: String(flow || ''),
+        path: m.folderPath,
+        subtitle: `Накопление за месяц${flow ? ' • Поток ' + flow : ''} • Смен: ${m.shiftsCount} • Проверено: ${m.totalSheets} л. • Брак: ${m.totalDefects} л. • Годных: ${m.goodPct.toFixed(2)}%`,
+        charts: m.charts || [],
+        chartsPdfBase64: m.chartsPdfBase64,
+        chartsPdfFilename: m.chartsPdfFilename,
+        analyticalPdfBase64: '',
+        analyticalPdfFilename: ''
+    };
+}
 
     if (!folderData) return;
     activeArchiveFolderView = folderData;
@@ -769,11 +930,11 @@ function openArchiveFolderModal(type, keyId) {
         `;
     } else if (folderData.type === 'month') {
         actionsHtml += `
-            <button type="button" onclick="generateAndActionMonthlyAnalyticalPdf('${folderData.id}', false)" class="px-3 py-2 rounded-xl bg-amber-500/20 hover:bg-amber-500/30 text-amber-300 border border-amber-500/40 text-xs font-extrabold flex items-center gap-1.5 transition">
+            <button type="button" onclick="generateAndActionMonthlyAnalyticalPdf('${folderData.id}', false, '${folderData.flow}')" class="px-3 py-2 rounded-xl bg-amber-500/20 hover:bg-amber-500/30 text-amber-300 border border-amber-500/40 text-xs font-extrabold flex items-center gap-1.5 transition">
                 <i class="ph-bold ph-file-text text-base"></i>
                 <span>Скачать аналит. PDF месяца</span>
             </button>
-            <button type="button" onclick="generateAndActionMonthlyAnalyticalPdf('${folderData.id}', true)" class="px-3 py-2 rounded-xl bg-sky-500/20 hover:bg-sky-500/30 text-sky-300 border border-sky-500/40 text-xs font-extrabold flex items-center gap-1.5 transition">
+            <button type="button" onclick="generateAndActionMonthlyAnalyticalPdf('${folderData.id}', true, '${folderData.flow}')" class="px-3 py-2 rounded-xl bg-sky-500/20 hover:bg-sky-500/30 text-sky-300 border border-sky-500/40 text-xs font-extrabold flex items-center gap-1.5 transition">
                 <i class="ph-bold ph-paper-plane-tilt text-base"></i>
                 <span>Аналит. PDF месяца в MAX</span>
             </button>
@@ -823,9 +984,9 @@ function openFolderChartZoom(idx) {
     openChartLightbox(ch.dataUrl, ch.title, ch.filename);
 }
 
-function downloadFolderSinglePng(idx) {
-    if (!activeArchiveFolderView || !activeArchiveFolderView.charts[idx]) return;
-    const ch = activeArchiveFolderView.charts[idx];
+function downloadFolderSinglePng(idx, folder = activeArchiveFolderView) {
+    if (!folder || !folder.charts[idx]) return;
+    const ch = folder.charts[idx];
     const a = document.createElement('a');
     a.href = ch.dataUrl;
     a.download = ch.filename;
@@ -835,11 +996,15 @@ function downloadFolderSinglePng(idx) {
 }
 
 function downloadAllPngsInActiveFolder() {
-    if (!activeArchiveFolderView || !activeArchiveFolderView.charts.length) return;
-    activeArchiveFolderView.charts.forEach((ch, idx) => {
-        setTimeout(() => downloadFolderSinglePng(idx), idx * 350);
+    const folder = activeArchiveFolderView;
+
+    if (!folder || !folder.charts.length) return;
+
+    folder.charts.forEach((ch, idx) => {
+        setTimeout(() => downloadFolderSinglePng(idx, folder), idx * 350);
     });
-    showToast(`Скачивание ${activeArchiveFolderView.charts.length} картинок PNG...`, 'emerald');
+
+    showToast(`Скачивание ${folder.charts.length} картинок PNG...`, 'emerald');
 }
 
 function downloadActiveFolderChartsPdf() {
@@ -1012,12 +1177,85 @@ async function shareActiveFolderChartsPdf() {
                     </div>
                 </div>
             `;
+// Накопительные отчёты активных потоков
+const flowReports = monthlyRep?.flowReports || {};
+
+for (const flow of ['1', '2', '3', '4']) {
+    const flowRep = flowReports[flow];
+
+    if (!flowRep || !(Number(flowRep.totalSheets) > 0)) continue;
+
+    html += `
+        <div class="col-span-full bg-slate-950 border-2 border-sky-500/40 rounded-2xl p-4 flex flex-col lg:flex-row lg:items-center justify-between gap-3 shadow">
+            <div class="flex items-start gap-3">
+                <div class="w-11 h-11 rounded-xl bg-sky-500/20 border border-sky-500/40 text-sky-400 flex items-center justify-center shrink-0">
+                    <i class="ph-fill ph-folder-star text-2xl"></i>
+                </div>
+
+                <div class="min-w-0">
+                    <h4 class="text-sm sm:text-base font-black text-sky-300">
+                        Итого за месяц — Поток ${flow}
+                    </h4>
+
+                    <p class="text-xs text-slate-300 mt-1">
+                        Смен: <strong class="text-white mono">${flowRep.shiftsCount}</strong> •
+                        Проверено: <strong class="text-emerald-400 mono">${flowRep.totalSheets} л.</strong> •
+                        Брак: <strong class="text-amber-400 mono">${flowRep.totalDefects}</strong> •
+                        Годных: <strong class="text-emerald-300 mono">${Number(flowRep.goodPct || 0).toFixed(2)}%</strong>
+                    </p>
+
+                    <p class="text-[11px] text-slate-500 mt-0.5">
+                        Обновлено: ${flowRep.updatedAt || flowRep.excelUpdatedAt || '—'}
+                    </p>
+                </div>
+            </div>
+
+            <div class="flex flex-wrap items-center gap-2">
+                <button type="button" onclick="downloadMonthlyExcel('${monthKey}', '${flow}')"
+                    class="px-3 py-2 rounded-xl bg-emerald-500 hover:bg-emerald-400 text-slate-950 text-xs font-extrabold flex items-center gap-1.5">
+                    <i class="ph-bold ph-file-xls text-base"></i>
+                    <span>Excel (.xlsx)</span>
+                </button>
+
+                ${(flowRep.charts || []).length ? `
+                    <button type="button" onclick="openArchiveFolderModal('month', '${monthKey}', '${flow}')"
+                        class="px-3 py-2 rounded-xl bg-amber-500/20 hover:bg-amber-500/30 text-amber-300 border border-amber-500/40 text-xs font-extrabold flex items-center gap-1.5">
+                        <i class="ph-fill ph-folder-open text-base"></i>
+                        <span>Графики PNG (${flowRep.charts.length})</span>
+                    </button>
+                ` : ''}
+
+                ${flowRep.chartsPdfBase64 ? `
+                    <button type="button" onclick="downloadMonthChartsPdf('${monthKey}', '${flow}')"
+                        class="px-3 py-2 rounded-xl bg-rose-500/15 hover:bg-rose-500/25 text-rose-300 border border-rose-500/40 text-xs font-extrabold flex items-center gap-1.5">
+                        <i class="ph-bold ph-file-pdf text-base"></i>
+                        <span>Графики PDF</span>
+                    </button>
+
+                    <button type="button" onclick="shareMonthChartsPdfToMax('${monthKey}', '${flow}')"
+                        class="px-3 py-2 rounded-xl bg-indigo-500/25 hover:bg-indigo-500/35 text-indigo-200 border border-indigo-500/40 text-xs font-extrabold flex items-center gap-1.5">
+                        <i class="ph-bold ph-paper-plane-tilt text-base"></i>
+                        <span>Графики в MAX</span>
+                    </button>
+                ` : ''}
+
+                <button type="button" onclick="generateAndActionMonthlyAnalyticalPdf('${monthKey}', false, '${flow}')"
+                    class="px-3 py-2 rounded-xl bg-rose-500/15 hover:bg-rose-500/25 text-rose-300 border border-rose-500/40 text-xs font-extrabold flex items-center gap-1.5">
+                    <i class="ph-bold ph-file-text text-base"></i>
+                    <span>Аналит. PDF потока</span>
+                </button>
+            </div>
+        </div>
+    `;
+}
 
             // Карточки отдельных смен месяца
             html += group.files.map(f => {
                 const rep = findShiftReportForFile(f);
-                const meta = parseMetaFromExcelFilename(f.filename, f.date, f.shift);
-                const folderMeta = buildFolderMeta(meta.dateISO, meta.shift);
+                const meta = parseMetaFromExcelFilename(
+    f.filename, f.date, f.shift, f.flow || (rep && rep.flow)
+);
+const folderMeta = buildFolderMeta(meta.dateISO, meta.shift, meta.flow);
                 const goodPctStr = (Number(f.totalSheets) > 0 && f.totalDefects !== '-')
                     ? (((Number(f.totalSheets) - Number(f.totalDefects)) / Number(f.totalSheets)) * 100).toFixed(1) + '%'
                     : '—';
@@ -1034,7 +1272,7 @@ async function shareActiveFolderChartsPdf() {
                                     <p class="text-[11px] text-amber-300/90 mono truncate mt-0.5">
                                         <i class="ph-fill ph-folder text-xs"></i> ${rep ? rep.fullPath : folderMeta.fullPath}
                                     </p>
-                                    <p class="text-xs text-slate-400 mt-0.5">Создан: ${f.createdAt} • Смена ${f.shift}${f.operator ? ' • ' + f.operator : ''}</p>
+                                    <p class="text-xs text-slate-400 mt-0.5">Создан: ${f.createdAt} • Смена ${meta.shift}${meta.flow ? ' • Поток ' + meta.flow : ''}${f.operator ? ' • ' + f.operator : ''}</p>
                                 </div>
                             </div>
                             <button type="button" onclick="deleteSavedFile('${f.id}')" class="text-slate-500 hover:text-rose-400 hover:bg-rose-950/50 rounded-lg p-1.5 transition shrink-0" title="Удалить смену и её отчёты из базы">
@@ -1118,30 +1356,67 @@ async function shareActiveFolderChartsPdf() {
 
 // Расширенное удаление: удаляет и Excel, и связанные отчёты смены, и обновляет месяц
 deleteSavedFile = function(fileId) {
-    openCustomDialog('Удаление смены', 'Удалить Excel-файл и все связанные с ним графики/PDF из базы IndexedDB?', async () => {
-        const targetFile = savedFiles.find(x => x.id === fileId);
-        const linkedRep = targetFile ? findShiftReportForFile(targetFile) : null;
-        const monthKey = linkedRep
-            ? linkedRep.monthKey
-            : (targetFile ? parseMetaFromExcelFilename(targetFile.filename, targetFile.date, targetFile.shift).dateISO.slice(0, 7) : null);
+    openCustomDialog(
+        'Удаление смены',
+        'Удалить Excel-файл и все связанные с ним графики/PDF из базы IndexedDB?',
+        async () => {
+            try {
+                const targetFile = savedFiles.find(f => f.id === fileId);
+                if (!targetFile) return;
 
-        savedFiles = savedFiles.filter(x => x.id !== fileId);
-        await deleteFileRecordFromIndexedDB(fileId);
+                const linkedReports = savedShiftReports.filter(
+                    r => r.fileId === fileId
+                );
 
-        if (linkedRep) {
-            savedShiftReports = savedShiftReports.filter(r => r.id !== linkedRep.id);
-            await idbDelete(IDB_STORE_SHIFT_REPORTS, linkedRep.id);
+                const meta = parseMetaFromExcelFilename(
+                    targetFile.filename,
+                    targetFile.date,
+                    targetFile.shift,
+                    targetFile.flow
+                );
+
+                const monthKey = meta.dateISO.slice(0, 7);
+                const db = await openArchiveDB();
+
+                await new Promise((resolve, reject) => {
+                    const tx = db.transaction(
+                        [IDB_STORE_FILES, IDB_STORE_SHIFT_REPORTS],
+                        'readwrite'
+                    );
+
+                    tx.oncomplete = () => resolve();
+                    tx.onabort = () => reject(
+                        tx.error || new Error('Удаление отменено')
+                    );
+
+                    tx.objectStore(IDB_STORE_FILES).delete(fileId);
+
+                    linkedReports.forEach(report => {
+                        tx.objectStore(IDB_STORE_SHIFT_REPORTS).delete(report.id);
+                    });
+                });
+
+                savedFiles = savedFiles.filter(f => f.id !== fileId);
+
+                savedShiftReports = savedShiftReports.filter(
+                    r => r.fileId !== fileId
+                );
+
+                saveToStorage();
+
+                showToast('Смена удалена', 'slate');
+
+                await rebuildMonthlyReportForKey(monthKey);
+
+                renderSavedFilesList();
+                refreshWorkspaceUI();
+
+            } catch (error) {
+                console.error('Ошибка удаления смены:', error);
+                showToast('Не удалось удалить смену.', 'amber');
+            }
         }
-
-        if (monthKey) {
-            await rebuildMonthlyReportForKey(monthKey, true);
-        }
-
-        saveToStorage();
-        renderSavedFilesList();
-        refreshWorkspaceUI();
-        showToast('Смена удалена, сводка месяца пересчитана', 'slate');
-    });
+    );
 };
 
 // После полной загрузки базы отчётов обновляем интерфейс архива и живые графики

@@ -24,34 +24,45 @@ async function idbGetAll(storeName) {
 
 async function idbPut(storeName, record) {
     const db = await openArchiveDB();
+
     return new Promise((resolve, reject) => {
         const tx = db.transaction(storeName, 'readwrite');
+
+        tx.oncomplete = () => resolve(true);
+        tx.onabort = () => reject(tx.error || new Error('Запись отменена'));
+
         const req = tx.objectStore(storeName).put(record);
-        req.onsuccess = () => resolve(true);
         req.onerror = () => reject(req.error);
     });
 }
 
 async function idbDelete(storeName, key) {
     const db = await openArchiveDB();
+
     return new Promise((resolve, reject) => {
         const tx = db.transaction(storeName, 'readwrite');
+
+        tx.oncomplete = () => resolve(true);
+        tx.onabort = () => reject(tx.error || new Error('Удаление отменено'));
+
         const req = tx.objectStore(storeName).delete(key);
-        req.onsuccess = () => resolve(true);
         req.onerror = () => reject(req.error);
     });
 }
 
 // 2. Построение пути виртуальной папки: Год / 11_Ноябрь / Отчет_22.11.2026_см1
-function buildFolderMeta(dateISO, shiftNum) {
+function buildFolderMeta(dateISO, shiftNum, flow = '') {
     const safeDate = (dateISO && /^\d{4}-\d{2}-\d{2}$/.test(dateISO))
         ? dateISO
         : new Date().toISOString().slice(0, 10);
+
     const [year, month, day] = safeDate.split('-');
     const monthFolder = PLYTAP_MONTH_FOLDERS[month] || `${month}_Месяц`;
     const monthKey = `${year}-${month}`;
     const dateRu = `${day}.${month}.${year}`;
-    const shiftFolder = `Отчет_${dateRu}_см${shiftNum || '1'}`;
+    const flowSuffix = isValidFlow(flow) ? `_п${flow}` : '';
+    const shiftFolder = `Отчет_${dateRu}_см${shiftNum || '1'}${flowSuffix}`;
+
     return {
         year,
         month,
@@ -62,7 +73,6 @@ function buildFolderMeta(dateISO, shiftNum) {
         fullPath: `${year} / ${monthFolder} / ${shiftFolder}`
     };
 }
-
 // 3. Загрузка всех отчетов из IndexedDB при старте
 async function loadAnalyticsReportsFromDB() {
     try {
