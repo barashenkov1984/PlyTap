@@ -2,6 +2,7 @@
 const PLYTAP_SETTINGS_KEY = 'plytap_dictionary_settings_v1';
 
 const PLYTAP_FACTORY_SETTINGS = {
+    hiddenDefects: [],
     defectTitles: Object.fromEntries(
         EXCEL_COLUMNS
             .filter(c => ALL_DEFECT_KEYS.includes(c.key))
@@ -24,6 +25,10 @@ let plytapSettings = JSON.parse(JSON.stringify(PLYTAP_FACTORY_SETTINGS));
 
 function getPlytapSettings() {
     return JSON.parse(JSON.stringify(plytapSettings));
+}
+
+function isPlytapDefectEnabled(key) {
+    return !plytapSettings.hiddenDefects.includes(key);
 }
 
 function validatePlytapSettings(settings) {
@@ -84,7 +89,12 @@ function validatePlytapSettings(settings) {
         throw new Error('Процентные пороги должны возрастать и находиться в диапазоне 0,1–100% (до одного знака после запятой).');
     }
 
-    return { defectTitles, sorts, thresholds };
+       const hiddenDefects = ALL_DEFECT_KEYS.filter(key =>
+        Array.isArray(settings.hiddenDefects) &&
+        settings.hiddenDefects.includes(key)
+    );
+
+    return { defectTitles, sorts, thresholds, hiddenDefects };
 }
 
 function applyPlytapSettings(settings) {
@@ -171,6 +181,8 @@ function getPlytapPercentCFRules(row) {
 }
 
 function refreshPlytapSettingsViews() {
+    initExcelWorkspaceTable();
+    initErgonomicButtonGrids();
     refreshWorkspaceUI();
     if (typeof renderLiveShiftCharts === 'function') renderLiveShiftCharts(true);
     renderMasterAccumulatedTable();
@@ -267,23 +279,51 @@ function renderPlytapSettings() {
         </form>
     `;
 
-    const settings = getPlytapSettings();
+        const settings = getPlytapSettings();
+
     for (const key of ALL_DEFECT_KEYS) {
-        const groupId = DEFECT_KEYS_CN.includes(key) ? 'plytapSettingsDefectsCN' : 'plytapSettingsDefectsPY';
-        const label = document.createElement('label');
+        const groupId = DEFECT_KEYS_CN.includes(key)
+            ? 'plytapSettingsDefectsCN'
+            : 'plytapSettingsDefectsPY';
+
+        const label = document.createElement('div');
         label.className = 'flex items-center gap-2';
+
         const badge = document.createElement('span');
         badge.className = 'w-9 shrink-0 text-center rounded-lg bg-slate-800 text-slate-300 py-2 text-xs font-extrabold mono';
         badge.textContent = key;
+
         const input = document.createElement('input');
-        input.className = inputClass;
+        input.className = inputClass + ' flex-1 min-w-0';
         input.id = 'plytapSettingsDefect_' + key;
         input.value = settings.defectTitles[key];
         input.type = 'text';
         input.required = true;
         input.maxLength = 80;
-        input.setAttribute('aria-label', 'Название дефекта, столбец ' + key);
-        label.append(badge, input);
+        input.setAttribute(
+            'aria-label',
+            'Название дефекта, столбец ' + key
+        );
+
+        const toggleLabel = document.createElement('label');
+        toggleLabel.className = 'flex items-center gap-1.5 shrink-0 text-xs font-semibold text-slate-300 cursor-pointer';
+
+        const checkbox = document.createElement('input');
+        checkbox.type = 'checkbox';
+        checkbox.id = 'plytapSettingsShow_' + key;
+        checkbox.className = 'w-5 h-5 accent-emerald-500 shrink-0';
+        checkbox.checked = !settings.hiddenDefects.includes(key);
+        checkbox.setAttribute(
+            'aria-label',
+            'Показывать на рабочей панели, столбец ' + key
+        );
+
+        const caption = document.createElement('span');
+        caption.textContent = 'На панели';
+
+        toggleLabel.append(checkbox, caption);
+        label.append(badge, input, toggleLabel);
+
         document.getElementById(groupId).appendChild(label);
     }
 
@@ -313,9 +353,14 @@ function renderPlytapSettings() {
     document.getElementById('plytapSettingsForm').addEventListener('submit', event => {
         event.preventDefault();
         const draft = {
-            defectTitles: Object.fromEntries(ALL_DEFECT_KEYS.map(key => [
+                       defectTitles: Object.fromEntries(ALL_DEFECT_KEYS.map(key => [
                 key, document.getElementById('plytapSettingsDefect_' + key).value
             ])),
+
+            hiddenDefects: ALL_DEFECT_KEYS.filter(key =>
+                !document.getElementById('plytapSettingsShow_' + key).checked
+            ),
+
             sorts: {
                 'ТУ-Э': document.getElementById('plytapSettingsSortE').value.split(/\r?\n/),
                 'ТУ-Р': document.getElementById('plytapSettingsSortR').value.split(/\r?\n/)

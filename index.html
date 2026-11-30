@@ -281,7 +281,7 @@
                 <div class="flex flex-wrap items-center justify-between gap-3 border-b border-slate-800 pb-4">
                     <div>
                         <span class="px-3 py-1 rounded-full bg-amber-500/15 text-amber-400 border border-amber-500/30 text-xs font-extrabold uppercase tracking-wider">
-                            Главное меню • PlyTap v6
+                            Главное меню • PlyTap v7
                         </span>
                         <h2 class="adaptive-title font-black text-white pt-1.5">Система точковки и контроля фанеры</h2>
                     </div>
@@ -1863,7 +1863,13 @@
 
         // В рабочей таблице не отображаются столбцы B, AA, AB (остаются только в итоговом файле)
         const WORKSPACE_HIDDEN_COLS = ['B', 'AA', 'AB'];
-        const WORKSPACE_COLUMNS = EXCEL_COLUMNS.filter(c => !WORKSPACE_HIDDEN_COLS.includes(c.col));
+        function getVisibleWorkspaceColumns() {
+    return EXCEL_COLUMNS.filter(c =>
+        !WORKSPACE_HIDDEN_COLS.includes(c.col) &&
+        (!ALL_DEFECT_KEYS.includes(c.key) ||
+            isPlytapDefectEnabled(c.key))
+    );
+}
 
         // Правило выбора сортов в зависимости от качества ТУ-Э или ТУ-Р
         const SORTS_BY_TU = {
@@ -2767,7 +2773,9 @@
         }
 
         function incrementDefect(key) {
-            if (!isCurrentRowActive()) {
+    if (!isPlytapDefectEnabled(key)) return;
+
+    if (!isCurrentRowActive()) {
                 showToast('Сначала укажите сорт и толщину (A3) на Панели 2!', 'amber');
                 goToScreen('screen-2');
                 return;
@@ -3121,8 +3129,10 @@
             showToast(`Восстановлена стандартная подпись столбца ${editingDefectKey}`, 'sky');
         }
 
-        function initExcelWorkspaceTable() {
-            const colGroup = document.getElementById('excelColGroup');
+       function initExcelWorkspaceTable() {
+    const WORKSPACE_COLUMNS = getVisibleWorkspaceColumns();
+
+    const colGroup = document.getElementById('excelColGroup');
             const lettersTr = document.getElementById('excelColLettersRow');
             const row1Tr = document.getElementById('excelRow1');
             const row3Tr = document.getElementById('excelRow3');
@@ -3206,8 +3216,10 @@
             gridPY.innerHTML = '';
 
             EXCEL_COLUMNS.forEach(colDef => {
-                if (colDef.type !== 'defect_cn' && colDef.type !== 'defect_py') return;
-                const isCN = colDef.type === 'defect_cn';
+    if (colDef.type !== 'defect_cn' && colDef.type !== 'defect_py') return;
+    if (!isPlytapDefectEnabled(colDef.key)) return;
+
+    const isCN = colDef.type === 'defect_cn';
 
                 const card = document.createElement('div');
                 card.className = `relative flex flex-col justify-between rounded-xl border transition-all overflow-hidden ${
@@ -3841,263 +3853,40 @@ if (cell) {
             return mergedTitles;
         }
 
-       async function buildExcelWorkbookBuffer(cyclesList) {
-            const workbook = new ExcelJS.Workbook();
-            workbook.creator = 'PlyTap';
-            workbook.created = new Date();
+      async function buildExcelWorkbookBuffer(cyclesList) {
 
-            const sheetsConfig = ['0,9', '1,41'];
-            const tuBlocks = ['ТУ-Э', 'ТУ-Р'];
+    // Фиксируем фактические названия дефектов.
+    for (const cycle of cyclesList) {
+        cycle.defectTitles = Object.fromEntries(
+            ALL_DEFECT_KEYS.map(key => [
+                key,
+                cycle.defectTitles?.[key] ||
+                cycle.customTitles?.[key] ||
+                getDefectTitle(key, {})
+            ])
+        );
+    }
 
-            for (const sheetName of sheetsConfig) {
-                const ws = workbook.addWorksheet(sheetName, {
-                    views: [{ state: 'frozen', xSplit: 0, ySplit: 1, topLeftCell: 'A2', activeCell: 'A2', showGridLines: true }]
-                });
+    const operators = new Set(
+        cyclesList.map(c => String(c.operator || '').trim())
+            .filter(Boolean)
+    );
 
-                const sheetCustomTitles = getSheetCustomTitles(cyclesList, sheetName);
+    if (!operators.size && appState.operator) {
+        operators.add(appState.operator);
+    }
 
-                ws.columns = EXCEL_COLUMNS.map(c => ({
-                    key: c.key,
-                    width: pixelsToExcelWidth(c.px)
-                }));
+    const firstCyc = cyclesList[0] || {};
 
-                const headerRow = ws.getRow(1);
-                headerRow.height = 118;
-                EXCEL_COLUMNS.forEach((c, idx) => {
-                    const cell = headerRow.getCell(idx + 1);
-                    const headerText = sheetCustomTitles[c.key] || c.title;
+    const dateISO = appState.shiftStartDate ||
+        firstCyc.date || appState.date;
 
-                    // Если это Итого/Всего (в столбцах O, Z, AA) — шрифт 12, для остальных (дефектов) — 10
-                    const isBoldHeader = ['O', 'Z', 'AA'].includes(c.col) || ['всего', 'итого'].includes(String(headerText).trim().toLowerCase());
-                    const fontSize = isBoldHeader ? 12 : 10;
-
-                    cell.value = headerText;
-                    cell.font = { name: 'Arial', size: fontSize, bold: isBoldHeader, color: { argb: 'FF000000' } };
-                    cell.alignment = {
-                        vertical: 'middle',
-                        horizontal: 'center',
-                        // -90 переворачивает текст на 180 градусов (чтение сверху вниз)
-                        textRotation: idx === 0 ? 0 : -90, 
-                        wrapText: true
-                    };
-                });
-
-                let currentRowIdx = 2;
-
-                for (const tuStd of tuBlocks) {
-                    const blockTitle = `Рубашка ${sheetName} ${tuStd}`;
-                    const blockCycles = getMergedBlockCycles(cyclesList, sheetName, tuStd);
-                    const rowsCount = Math.max(5, blockCycles.length);
-
-                    const titleRow = ws.getRow(currentRowIdx);
-                    titleRow.height = 20;
-                    titleRow.getCell(1).value = blockTitle;
-                    titleRow.getCell(1).font = { name: 'Arial', size: 11, bold: true, color: { argb: 'FF000000' } };
-                    titleRow.getCell(1).alignment = { vertical: 'middle', horizontal: 'left' };
-                    currentRowIdx++;
-
-                    const firstDataRow = currentRowIdx;
-                    const lastDataRow = firstDataRow + rowsCount - 1;
-
-                    for (let i = 0; i < rowsCount; i++) {
-                        const rIdx = firstDataRow + i;
-                        const row = ws.getRow(rIdx);
-                        row.height = 19;
-                        const cyc = blockCycles[i] || null;
-
-                        if (cyc) {
-                            row.getCell(1).value = cyc.sort || '';
-                            row.getCell(2).value = Number(cyc.checked) || 0;
-                        } else {
-                            row.getCell(1).value = '';
-                            row.getCell(2).value = null;
-                        }
-
-                        row.getCell(1).font = { name: 'Arial', size: 11, bold: true, color: { argb: 'FF000000' } };
-                        row.getCell(1).alignment = { vertical: 'middle', horizontal: 'center' };
-                        row.getCell(2).font = { name: 'Arial', size: 11, color: { argb: 'FF000000' } };
-                        row.getCell(2).alignment = { vertical: 'middle', horizontal: 'center' };
-
-                        EXCEL_COLUMNS.forEach((colDef, cIdx) => {
-                            const colNum = cIdx + 1;
-                            const cell = row.getCell(colNum);
-
-                            if (colDef.type === 'defect_cn' || colDef.type === 'defect_py') {
-                                const v = cyc ? (Number(cyc.counts ? cyc.counts[colDef.key] : null) || 0) : 0;
-                                cell.value = v > 0 ? v : null;
-                                cell.font = { name: 'Arial', size: 11, color: { argb: 'FF000000' } };
-                                cell.alignment = { vertical: 'middle', horizontal: 'center' };
-
-                                const fillHex = getDefectCellFillColorHex(v);
-                                if (fillHex) {
-                                    cell.fill = {
-                                        type: 'pattern',
-                                        pattern: 'solid',
-                                        fgColor: { argb: fillHex }
-                                    };
-                                }
-                            } else if (colDef.col === 'O') {
-                                const sumO = cyc ? (Number(cyc.sumO) || 0) : 0;
-                                cell.value = { formula: `SUM(C${rIdx}:N${rIdx})`, result: sumO };
-                                cell.font = { name: 'Arial', size: 11, bold: true, color: { argb: 'FF008000' } };
-                                cell.alignment = { vertical: 'middle', horizontal: 'center' };
-                            } else if (colDef.col === 'Z') {
-                                const sumZ = cyc ? (Number(cyc.sumZ) || 0) : 0;
-                                cell.value = { formula: `SUM(P${rIdx}:Y${rIdx})`, result: sumZ };
-                                cell.font = { name: 'Arial', size: 11, bold: true, color: { argb: 'FF0000FF' } };
-                                cell.alignment = { vertical: 'middle', horizontal: 'center' };
-                            } else if (colDef.col === 'AA') {
-                                const sumAA = cyc ? (Number(cyc.sumAA) || 0) : 0;
-                                cell.value = { formula: `O${rIdx}+Z${rIdx}`, result: sumAA };
-                                cell.font = { name: 'Arial', size: 11, bold: true, color: { argb: 'FFFF0000' } };
-                                cell.alignment = { vertical: 'middle', horizontal: 'center' };
-                            } else if (colDef.col === 'AB') {
-                                const checked = cyc ? (Number(cyc.checked) || 0) : 0;
-                                const sumAA = cyc ? (Number(cyc.sumAA) || 0) : 0;
-                                const resYield = checked > 0 ? ((checked - sumAA) / checked) * 100 : 0;
-                                cell.value = { formula: `IF(B${rIdx}>0,((B${rIdx}-AA${rIdx})/B${rIdx})*100,0)`, result: resYield };
-                                cell.numFmt = '0.0';
-                                cell.font = { name: 'Arial', size: 11, bold: true, color: { argb: 'FF000000' } };
-                                cell.alignment = { vertical: 'middle', horizontal: 'center' };
-                            }
-                        });
-                    }
-
-                    // --- ДОБАВЛЯЕМ УСЛОВНОЕ ФОРМАТИРОВАНИЕ ДЛЯ ДЕФЕКТОВ (ДЛЯ EXCEL) ---
-                    const createDefectCFRules = getPlytapDefectCFRules;
-                    // Применяем правила к рабочим диапазонам: столбцы C-N (Тех.брак) и P-Y (Пороки)
-                    ws.addConditionalFormatting({ ref: `C${firstDataRow}:N${lastDataRow}`, rules: createDefectCFRules() });
-                    ws.addConditionalFormatting({ ref: `P${firstDataRow}:Y${lastDataRow}`, rules: createDefectCFRules() });
-                    // ----------------------------------------------------------------
-
-                    currentRowIdx = lastDataRow + 1;
-                    const totalRowIdx = currentRowIdx;
-                    const totalRow = ws.getRow(totalRowIdx);
-                    totalRow.height = 21;
-
-                    const totalChecked = blockCycles.reduce((acc, c) => acc + (Number(c.checked) || 0), 0);
-                    const totalSumO = blockCycles.reduce((acc, c) => acc + (Number(c.sumO) || 0), 0);
-                    const totalSumZ = blockCycles.reduce((acc, c) => acc + (Number(c.sumZ) || 0), 0);
-                    const totalSumAA = totalSumO + totalSumZ;
-
-                    totalRow.getCell(1).value = 'Итого';
-                    totalRow.getCell(1).font = { name: 'Arial', size: 12, bold: true, italic: true, color: { argb: 'FF000000' } };
-                    totalRow.getCell(1).alignment = { vertical: 'middle', horizontal: 'center' };
-
-                    EXCEL_COLUMNS.forEach((colDef, cIdx) => {
-                        if (colDef.col === 'A') return;
-                        const colNum = cIdx + 1;
-                        const colLetter = colDef.col;
-                        const cell = totalRow.getCell(colNum);
-
-                        if (colDef.col === 'B') {
-                            cell.value = { formula: `SUM(B${firstDataRow}:B${lastDataRow})`, result: totalChecked };
-                        } else if (colDef.type === 'defect_cn' || colDef.type === 'defect_py') {
-                            const colSum = blockCycles.reduce((acc, c) => acc + (Number(c.counts ? c.counts[colDef.key] : 0) || 0), 0);
-                            cell.value = { formula: `SUM(${colLetter}${firstDataRow}:${colLetter}${lastDataRow})`, result: colSum };
-                        } else if (colDef.col === 'O') {
-                            cell.value = { formula: `SUM(O${firstDataRow}:O${lastDataRow})`, result: totalSumO };
-                        } else if (colDef.col === 'Z') {
-                            cell.value = { formula: `SUM(Z${firstDataRow}:Z${lastDataRow})`, result: totalSumZ };
-                        } else if (colDef.col === 'AA') {
-                            cell.value = { formula: `O${totalRowIdx}+Z${totalRowIdx}`, result: totalSumAA };
-                        } else if (colDef.col === 'AB') {
-                            const yRes = totalChecked > 0 ? ((totalChecked - totalSumAA) / totalChecked) * 100 : 0;
-                            cell.value = { formula: `IF(B${totalRowIdx}>0,((B${totalRowIdx}-AA${totalRowIdx})/B${totalRowIdx})*100,0)`, result: yRes };
-                            cell.numFmt = '0.0';
-                        }
-
-                        let totalColorArgb = 'FF000000';
-                        if (colDef.col === 'O') totalColorArgb = 'FF008000';
-                        else if (colDef.col === 'Z') totalColorArgb = 'FF0000FF';
-                        else if (colDef.col === 'AA') totalColorArgb = 'FFFF0000';
-
-                        // На пересечении строки итогов блока (Всего/Итого) и столбца AB размер шрифта 14
-                        const totalFontSize = colDef.col === 'AB' ? 14 : 12;
-                        cell.font = { name: 'Arial', size: totalFontSize, bold: true, italic: true, color: { argb: totalColorArgb } };
-                        cell.alignment = { vertical: 'middle', horizontal: 'center' };
-                    });
-
-                    currentRowIdx++;
-
-                    const pctRowIdx = currentRowIdx;
-                    const pctRow = ws.getRow(pctRowIdx);
-                    pctRow.height = 21;
-
-                    pctRow.getCell(1).value = '%';
-                    pctRow.getCell(1).font = { name: 'Arial', size: 12, bold: true, italic: true, color: { argb: 'FF000000' } };
-                    pctRow.getCell(1).alignment = { vertical: 'middle', horizontal: 'center' };
-
-                    EXCEL_COLUMNS.forEach((colDef, cIdx) => {
-                        // Пересечение столбца Итого (AA) и строки % оставляем пустым (как B и AB)
-                        if (colDef.col === 'A' || colDef.col === 'B' || colDef.col === 'AA' || colDef.col === 'AB') return;
-                        const colNum = cIdx + 1;
-                        const colLetter = colDef.col;
-                        const cell = pctRow.getCell(colNum);
-
-                        let colTotalVal = 0;
-                        if (colDef.type === 'defect_cn' || colDef.type === 'defect_py') {
-                            colTotalVal = blockCycles.reduce((acc, c) => acc + (Number(c.counts ? c.counts[colDef.key] : 0) || 0), 0);
-                        } else if (colDef.col === 'O') {
-                            colTotalVal = totalSumO;
-                        } else if (colDef.col === 'Z') {
-                            colTotalVal = totalSumZ;
-                        }
-
-                        const pctRes = totalSumAA > 0 ? (colTotalVal / totalSumAA) * 100 : 0;
-                        cell.value = {
-                            formula: `IF($AA$${totalRowIdx}>0,(${colLetter}${totalRowIdx}/$AA$${totalRowIdx})*100,0)`,
-                            result: pctRes
-                        };
-                        cell.numFmt = '0.0';
-
-                        let defaultPctColorArgb = 'FF000000';
-                        if (colDef.col === 'O') defaultPctColorArgb = 'FF008000';
-                        else if (colDef.col === 'Z') defaultPctColorArgb = 'FF0000FF';
-
-                        // Изменяем цвет цифр (без заливки): 0–4,9% без изменений, 5–9,9% розовый, >=10% красный
-                        const pctFontColorArgb = getPctRowFontColorHex(pctRes, defaultPctColorArgb);
-
-                        cell.font = { name: 'Arial', size: 12, bold: true, italic: true, color: { argb: pctFontColorArgb } };
-                        cell.alignment = { vertical: 'middle', horizontal: 'center' };
-                    });
-
-                    // Условное форматирование Excel для изменения цвета цифр в строке %
-                    ws.addConditionalFormatting({
-                     ref: `C${pctRowIdx}:Z${pctRowIdx}`,
-                     rules: getPlytapPercentCFRules(pctRowIdx)
-                    });
-
-                    currentRowIdx++;
-                }
-
-                // Строка с фамилией оператора под итоговыми таблицами на листах 0,9 и 1,41
-                currentRowIdx++;
-                const operatorsSet = new Set();
-                cyclesList.forEach(c => {
-                    if (c.operator && String(c.operator).trim()) {
-                        operatorsSet.add(String(c.operator).trim());
-                    }
-                });
-                if (operatorsSet.size === 0 && appState.operator) {
-                    operatorsSet.add(appState.operator);
-                }
-                const operatorsStr = Array.from(operatorsSet).join(', ') || 'Не указан';
-                
-                // Фиксируем дату по началу смены для файла Excel
-                const firstCyc = cyclesList[0] || {};
-                const shiftStartDateISO = appState.shiftStartDate || firstCyc.date || appState.date;
-                const formattedSheetDate = shiftStartDateISO ? shiftStartDateISO.split('-').reverse().join('.') : '';
-
-                const opRow = ws.getRow(currentRowIdx);
-                opRow.height = 22;
-                opRow.getCell(1).value = `Оператор: ${operatorsStr}   |   Дата: ${formattedSheetDate}   |   Смена: ${appState.shift}`;
-                opRow.getCell(1).font = { name: 'Arial', size: 12, bold: true, italic: true, color: { argb: 'FF000000' } };
-                opRow.getCell(1).alignment = { vertical: 'middle', horizontal: 'left' };
-            }
-
-            return await workbook.xlsx.writeBuffer();
-        }
+    return await buildMonthlyExcelWorkbookBuffer(cyclesList, {
+        operator: [...operators].join(', ') || 'Не указан',
+        date: dateISO ? dateISO.split('-').reverse().join('.') : '',
+        shift: appState.shift || firstCyc.shift || '1'
+    });
+}
         function arrayBufferToBase64(buffer) {
             let binary = '';
             const bytes = new Uint8Array(buffer);
@@ -5174,7 +4963,16 @@ function handleStartShiftFromMenu() {
                         sort: cyc.sort || '',
                         checked: cyc.checked || 0,
                         counts: { ...createEmptyCounts(), ...(cyc.counts || {}) },
-                        customTitles: { ...(cyc.customTitles || {}) }
+                        customTitles: Object.fromEntries(
+    ALL_DEFECT_KEYS.map(key => [
+        key,
+        cyc.defectTitles?.[key] ||
+        cyc.customTitles?.[key] ||
+        getDefectTitle(key, {})
+    ]).filter(([key, title]) =>
+        title !== getDefectTitle(key, {})
+    )
+)
                     };
                     appState.tapHistory = [];
 
@@ -5459,7 +5257,12 @@ function handleStartShiftFromMenu() {
                         const matched = matchVoiceCommand(transcript);
                         if (matched) {
                             if (matched.type === 'defect') {
-                                incrementDefect(matched.key);
+    if (!isPlytapDefectEnabled(matched.key)) {
+        updateVoiceUI(`Дефект отключён: «${getDefectTitle(matched.key)}»`);
+        continue;
+    }
+
+    incrementDefect(matched.key);
                                 const dTitle = getDefectTitle(matched.key);
                                 updateVoiceUI(`Голос: «${dTitle}» (${matched.key}3: +1)`);
                                 showToast(`Голос: ${dTitle} (${matched.key}3: +1)`, 'emerald');
@@ -5565,7 +5368,9 @@ function handleStartShiftFromMenu() {
         function openVoiceHelpModal() {
             const container = document.getElementById('voiceHelpTableContainer');
             if (container) {
-                container.innerHTML = VOICE_DEFECT_RULES.map(rule => {
+                container.innerHTML = VOICE_DEFECT_RULES
+    .filter(rule => isPlytapDefectEnabled(rule.key))
+    .map(rule => {
                     const title = getDefectTitle(rule.key);
                     const extra = rule.aliases.filter(a => a !== rule.shortCmd).join(', ');
                     return `

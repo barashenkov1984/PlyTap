@@ -24,37 +24,92 @@ function plyFormatDateRuShort(iso) {
     if (!iso || !String(iso).includes('-')) return String(iso || '');
     return String(iso).split('-').reverse().join('.');
 }
+// Объединение дефектов по группе и фактическому названию.
+function plyMergeDefectEntries(entries) {
+    const map = new Map();
+
+    for (const defect of entries) {
+        const title = String(defect.title || '')
+            .trim()
+            .replace(/\s+/g, ' ');
+
+        const key = defect.type + ':' +
+            normalizeMonthlyDefectTitle(title);
+
+        if (!map.has(key)) {
+            map.set(key, {
+                key,
+                type: defect.type,
+                title,
+                count: 0
+            });
+        }
+
+        map.get(key).count += Number(defect.count) || 0;
+    }
+
+    return Array.from(map.values());
+}
+
+// Расчёт итоговых показателей.
+function plySummarizeDefectEntries(entries, checked) {
+    let b1 = 0;
+    let b2 = 0;
+    let maxDefVal = 0;
+    let maxDefName = 'нет брака';
+
+    for (const defect of entries) {
+        if (defect.type === 'defect_cn') {
+            b1 += defect.count;
+        } else {
+            b2 += defect.count;
+        }
+
+        if (defect.count > maxDefVal) {
+            maxDefVal = defect.count;
+            maxDefName = defect.title;
+        }
+    }
+
+    const bt = b1 + b2;
+    const pct = checked > 0 ? bt / checked * 100 : 0;
+
+    return {
+        b1,
+        b2,
+        bt,
+        pct,
+        goodPct: 100 - pct,
+        maxDefVal,
+        maxDefName
+    };
+}
 
 function plyNormalizeCycles(cycles) {
     if (!Array.isArray(cycles)) return [];
+
     return cycles
         .filter(c => c && Number(c.checked) > 0)
         .map(c => {
-            const veneer = c.veneerThickness === '0,9' ? '0,9' : '1,41';
-            const tu = c.tuStandard === 'ТУ-Р' ? 'ТУ-Р' : 'ТУ-Э';
-            const counts = {};
-            const customTitles = c.customTitles || {};
-            let b1 = 0;
-            let b2 = 0;
-            let maxVal = 0;
-            let maxName = 'нет брака';
+            const veneer = c.veneerThickness === '0,9'
+                ? '0,9' : '1,41';
 
-            ALL_DEFECT_KEYS.forEach(k => {
-                const v = Number(c.counts ? c.counts[k] : 0) || 0;
-                counts[k] = v;
-                if (DEFECT_KEYS_CN.includes(k)) b1 += v;
-                else b2 += v;
-                if (v > maxVal) {
-                    maxVal = v;
-                    maxName = plyChartDefectTitle(k, customTitles);
-                }
-            });
+            const tu = c.tuStandard === 'ТУ-Р'
+                ? 'ТУ-Р' : 'ТУ-Э';
 
             const checked = Number(c.checked) || 0;
-            const bt = b1 + b2;
-            const pct = checked > 0 ? (bt / checked) * 100 : 0;
-            const dateIso = c.date || (typeof appState !== 'undefined' ? appState.date : '');
-            const shiftStr = String(c.shift || (typeof appState !== 'undefined' ? appState.shift : '1'));
+
+            const defectEntries = plyMergeDefectEntries(
+                getPlytapCycleDefects(c)
+            );
+
+            const dateIso = c.date ||
+                (typeof appState !== 'undefined'
+                    ? appState.date : '');
+
+            const shiftStr = String(c.shift ||
+                (typeof appState !== 'undefined'
+                    ? appState.shift : '1'));
 
             return {
                 veneer,
@@ -62,15 +117,12 @@ function plyNormalizeCycles(cycles) {
                 group: `Рубашка ${veneer} ${tu}`,
                 position: String(c.sort || '—').trim(),
                 checked,
-                counts,
-                customTitles,
-                b1,
-                b2,
-                bt,
-                pct,
-                goodPct: 100 - pct,
-                maxDefVal: maxVal,
-                maxDefName: maxName,
+                defectEntries,
+
+                ...plySummarizeDefectEntries(
+                    defectEntries, checked
+                ),
+
                 date: dateIso,
                 shift: shiftStr,
                 period: `${plyFormatDateRuShort(dateIso)} см.${shiftStr}`
@@ -78,87 +130,79 @@ function plyNormalizeCycles(cycles) {
         });
 }
 
-// Объединение одноимённых позиций внутри одного (Рубашка + ТУ) — как в итоговом Excel
+// Объединение одинаковых сортов и толщин.
 function plyAggregatePositions(records) {
     const map = new Map();
-    records.forEach(r => {
+
+    for (const r of records) {
         const key = `${r.veneer}|${r.tu}|${r.position.toUpperCase().replace(/\s+/g, ' ')}`;
+
         if (!map.has(key)) {
             map.set(key, {
                 veneer: r.veneer,
                 tu: r.tu,
                 group: r.group,
                 position: r.position,
-                checked: r.checked,
-                counts: { ...r.counts },
-                customTitles: { ...r.customTitles }
+                checked: 0,
+                defectEntries: []
             });
-        } else {
-            const ex = map.get(key);
-            ex.checked += r.checked;
-            ALL_DEFECT_KEYS.forEach(k => {
-                ex.counts[k] = (ex.counts[k] || 0) + (r.counts[k] || 0);
-            });
-            Object.assign(ex.customTitles, r.customTitles);
         }
-    });
 
-    const out = [];
-    map.forEach(item => {
-        let b1 = 0, b2 = 0, maxVal = 0, maxName = 'нет брака';
-        ALL_DEFECT_KEYS.forEach(k => {
-            const v = item.counts[k] || 0;
-            if (DEFECT_KEYS_CN.includes(k)) b1 += v;
-            else b2 += v;
-            if (v > maxVal) {
-                maxVal = v;
-                maxName = plyChartDefectTitle(k, item.customTitles);
-            }
-        });
-        const bt = b1 + b2;
-        const pct = item.checked > 0 ? (bt / item.checked) * 100 : 0;
-        out.push({
+        const item = map.get(key);
+
+        item.checked += r.checked;
+        item.defectEntries.push(...r.defectEntries);
+    }
+
+    return Array.from(map.values()).map(item => {
+        const defectEntries = plyMergeDefectEntries(
+            item.defectEntries
+        );
+
+        return {
             ...item,
-            b1, b2, bt, pct,
-            goodPct: 100 - pct,
-            maxDefVal: maxVal,
-            maxDefName: maxName
-        });
+            defectEntries,
+
+            ...plySummarizeDefectEntries(
+                defectEntries, item.checked
+            )
+        };
     });
-    return out;
 }
 
+// Таблица дефектов для графиков Парето.
 function plyComputeDefectTable(records) {
-    const mergedTitles = {};
-    const totals = {};
-    ALL_DEFECT_KEYS.forEach(k => totals[k] = 0);
+    const entries = plyMergeDefectEntries(
+        records.flatMap(r => r.defectEntries)
+    );
 
-    let totalBt = 0;
-    records.forEach(r => {
-        Object.assign(mergedTitles, r.customTitles || {});
-        ALL_DEFECT_KEYS.forEach(k => {
-            const v = r.counts[k] || 0;
-            totals[k] += v;
-            totalBt += v;
-        });
-    });
+    const totalBt = entries.reduce(
+        (sum, d) => sum + d.count, 0
+    );
 
-    const rows = ALL_DEFECT_KEYS
-        .map(k => ({
-            key: k,
-            defect: plyChartDefectTitle(k, mergedTitles),
-            group: DEFECT_KEYS_CN.includes(k) ? PLY_GROUP1_NAME : PLY_GROUP2_NAME,
-            count: totals[k]
-        }))
-        .filter(r => r.count > 0)
-        .sort((a, b) => b.count - a.count);
+    const rows = entries
+        .filter(d => d.count > 0)
+        .sort((a, b) => b.count - a.count)
+        .map(d => ({
+            key: d.key,
+            defect: d.title,
+            group: d.type === 'defect_cn'
+                ? PLY_GROUP1_NAME
+                : PLY_GROUP2_NAME,
+            count: d.count
+        }));
 
     let cum = 0;
-    rows.forEach(r => {
-        r.share = totalBt > 0 ? (r.count / totalBt) * 100 : 0;
+
+    for (const r of rows) {
+        r.share = totalBt > 0
+            ? r.count / totalBt * 100
+            : 0;
+
         cum += r.share;
         r.cumShare = cum;
-    });
+    }
+
     return rows;
 }
 

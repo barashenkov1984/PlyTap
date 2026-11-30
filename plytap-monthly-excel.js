@@ -5,7 +5,23 @@
 function normalizeMonthlyDefectTitle(title) {
     return String(title).trim().replace(/\s+/g, ' ').toLowerCase();
 }
+// Получение дефектов обычного или импортированного цикла.
+function getPlytapCycleDefects(cycle) {
+    if (Array.isArray(cycle.namedDefects)) {
+        return cycle.namedDefects;
+    }
 
+    return EXCEL_COLUMNS
+        .filter(c => c.type === 'defect_cn' || c.type === 'defect_py')
+        .map(c => ({
+            type: c.type,
+            title: cycle.defectTitles?.[c.key] ||
+                cycle.customTitles?.[c.key] ||
+                PLYTAP_FACTORY_SETTINGS.defectTitles[c.key] ||
+                c.title,
+            count: Number(cycle.counts?.[c.key]) || 0
+        }));
+}
 function buildMonthlyExcelData(cycles) {
     const defectDefs = EXCEL_COLUMNS.filter(c =>
         c.type === 'defect_cn' || c.type === 'defect_py'
@@ -66,15 +82,10 @@ function buildMonthlyExcelData(cycles) {
                 const row = grouped.get(sortKey);
                 row.checked += checked;
 
-                // Суммируем дефекты по фактическим названиям
-                defectDefs.forEach(def => {
-                    const title = cycle.defectTitles?.[def.key] ||
-                        cycle.customTitles?.[def.key] ||
-                        factoryTitles[def.key] || def.title;
-
-                    const column = getOrAddColumn(def.type, title);
-                    const count = Number(cycle.counts?.[def.key]) || 0;
-
+                              // Суммируем дефекты по фактическим названиям
+                getPlytapCycleDefects(cycle).forEach(def => {
+                    const column = getOrAddColumn(def.type, def.title);
+                    const count = Number(def.count) || 0;
                     row.counts[column.id] =
                         (row.counts[column.id] || 0) + count;
 
@@ -109,7 +120,7 @@ function buildMonthlyExcelData(cycles) {
 // ФОРМИРОВАНИЕ МЕСЯЧНОГО EXCEL (.XLSX)
 // =============================================================
 
-async function buildMonthlyExcelWorkbookBuffer(cycles) {
+async function buildMonthlyExcelWorkbookBuffer(cycles, shiftMeta = null) {
     const workbook = new ExcelJS.Workbook();
     workbook.creator = 'PlyTap';
     workbook.created = new Date();
@@ -449,8 +460,30 @@ async function buildMonthlyExcelWorkbookBuffer(cycles) {
                 ]
             });
 
-            // Пустая строка между ТУ-Э и ТУ-Р.
+                       // Пустая строка между ТУ-Э и ТУ-Р.
             rowIndex++;
+        }
+
+        // Для сменного Excel добавляем реквизиты смены.
+        if (shiftMeta) {
+            const opRow = ws.getRow(rowIndex);
+            opRow.height = 22;
+
+            opRow.getCell(1).value =
+                `Оператор: ${shiftMeta.operator}   |   Дата: ${shiftMeta.date}   |   Смена: ${shiftMeta.shift}`;
+
+            opRow.getCell(1).font = {
+                name: 'Arial',
+                size: 12,
+                bold: true,
+                italic: true,
+                color: { argb: 'FF000000' }
+            };
+
+            opRow.getCell(1).alignment = {
+                vertical: 'middle',
+                horizontal: 'left'
+            };
         }
     }
 
@@ -503,7 +536,8 @@ async function collectMonthlyExcelCycles(monthKey) {
         // Восстанавливаем названия дефектов из старых Excel-файлов.
         const titlesBySheet = new Map();
 
-        const hasOldCycles = cycles.some(c =>
+               const hasOldCycles = cycles.some(c =>
+            !Array.isArray(c.namedDefects) &&
             ALL_DEFECT_KEYS.some(key => !c.defectTitles?.[key])
         );
 
@@ -541,7 +575,16 @@ async function collectMonthlyExcelCycles(monthKey) {
             });
         }
 
-        for (const cycle of cycles) {
+               for (const cycle of cycles) {
+            if (Array.isArray(cycle.namedDefects)) {
+                result.push({
+                    ...cycle,
+                    date: meta.dateISO,
+                    shift: meta.shift
+                });
+                continue;
+            }
+
             const titles =
                 titlesBySheet.get(cycle.veneerThickness) || {};
 
@@ -601,9 +644,9 @@ async function rebuildMonthlyExcelForKey(monthKey) {
         const totalSheets = cycles.reduce((sum, c) =>
             sum + Number(c.checked || 0), 0);
 
-        const totalDefects = cycles.reduce((sum, c) =>
-            sum + ALL_DEFECT_KEYS.reduce((n, key) =>
-                n + (Number(c.counts?.[key]) || 0), 0), 0);
+                const totalDefects = cycles.reduce((sum, c) =>
+            sum + getPlytapCycleDefects(c).reduce((n, defect) =>
+                n + (Number(defect.count) || 0), 0), 0);
 
         const shifts = new Set(
             cycles.map(c => c.date + '_' + c.shift)

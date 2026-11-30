@@ -33,15 +33,61 @@ function mrPrepareRecords(cycles) {
     const raw = plyNormalizeCycles(cycles);
     const agg = plyAggregatePositions(raw);
 
+    const allDefects = plyMergeDefectEntries(
+        agg.flatMap(item => item.defectEntries)
+    ).filter(d => d.count > 0);
+
+    const groupsByName = new Map();
+
+    for (const defect of allDefects) {
+        const name = normalizeMonthlyDefectTitle(defect.title);
+
+        if (!groupsByName.has(name)) {
+            groupsByName.set(name, new Set());
+        }
+
+        groupsByName.get(name).add(defect.type);
+    }
+
+    const labels = new Map();
+    const usedLabels = new Set();
+
+    for (const defect of allDefects) {
+        const name = normalizeMonthlyDefectTitle(defect.title);
+
+        const ambiguous = groupsByName.get(name).size > 1;
+
+        const baseLabel = ambiguous
+            ? name + (defect.type === 'defect_py'
+                ? ' (порок)'
+                : ' (тех. дефект)')
+            : name;
+
+        let label = baseLabel;
+        let number = 2;
+
+        while (usedLabels.has(label)) {
+            label = baseLabel + ' ' + number++;
+        }
+
+        labels.set(defect.key, label);
+        usedLabels.add(label);
+    }
+
     return agg.map(item => {
-        const defectsMap = {};
-        ALL_DEFECT_KEYS.forEach(k => {
-            const v = Number(item.counts[k]) || 0;
-            if (v > 0) {
-                const name = plyChartDefectTitle(k, item.customTitles).toLowerCase();
-                defectsMap[name] = (defectsMap[name] || 0) + v;
-            }
-        });
+        const defectsMap = Object.create(null);
+        const defectTypes = Object.create(null);
+
+        for (const defect of item.defectEntries) {
+            if (defect.count <= 0) continue;
+
+            const name = labels.get(defect.key);
+
+            defectsMap[name] =
+                (defectsMap[name] || 0) + defect.count;
+
+            defectTypes[name] = defect.type;
+        }
 
         return {
             veneer: item.veneer,
@@ -57,27 +103,32 @@ function mrPrepareRecords(cycles) {
             totalDef: item.bt,
             defRate: item.pct,
             qualRate: item.goodPct,
-            defects: defectsMap
+            defects: defectsMap,
+            defectTypes
         };
     });
 }
 
-function mrGetNaturalDefectNames(cycles) {
+function mrGetNaturalDefectNames(records) {
     const natSet = new Set();
-    const mergedTitles = {};
-    (cycles || []).forEach(c => {
-        if (c && c.customTitles) Object.assign(mergedTitles, c.customTitles);
-    });
-    DEFECT_KEYS_PY.forEach(k => {
-        natSet.add(plyChartDefectTitle(k, mergedTitles).toLowerCase());
-    });
+
+    for (const record of records) {
+        for (const [name, type] of
+            Object.entries(record.defectTypes)) {
+
+            if (type === 'defect_py') {
+                natSet.add(name);
+            }
+        }
+    }
+
     return natSet;
 }
 
 function mrBuildParetoData(subRecords, natSet) {
     const subChecked = subRecords.reduce((a, r) => a + r.checked, 0);
     const subDef = subRecords.reduce((a, r) => a + r.totalDef, 0);
-    const counts = {};
+    const counts = Object.create(null);
 
     subRecords.forEach(r => {
         Object.entries(r.defects).forEach(([k, v]) => {
@@ -922,7 +973,7 @@ async function generateAnalyticalPdfReport(cycles, options = {}) {
     const records = mrPrepareRecords(cycles);
     if (records.length === 0) return null;
 
-    const natSet = mrGetNaturalDefectNames(cycles);
+    const natSet = mrGetNaturalDefectNames(records);
     const isMonthly = Boolean(options.isMonthly);
     const periodTitle = options.periodTitle || 'Смена';
     const operatorStr = options.operator || '';

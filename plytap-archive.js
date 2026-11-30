@@ -79,6 +79,112 @@ function extractExcelCellNumeric(cellVal) {
     return Number.isFinite(num) ? num : 0;
 }
 
+function getPlytapImportDefectColumns(ws) {
+    const header = ws.getRow(1);
+
+    const headerText = index =>
+        String(header.getCell(index).text || '').trim();
+
+    const headerName = index =>
+        normalizeMonthlyDefectTitle(headerText(index));
+
+    let grandCol = 0;
+
+    for (let i = 3; i <= header.cellCount; i++) {
+        if (headerName(i) === 'итого') grandCol = i;
+    }
+
+    let sumOCol;
+    let sumZCol;
+
+    if (!grandCol && ws.columnCount <= EXCEL_COLUMNS.length) {
+        // Старый Excel с фиксированными столбцами.
+        sumOCol = 15;
+        sumZCol = 26;
+
+    } else {
+        sumZCol = grandCol - 1;
+
+        if (sumZCol < 5 || headerName(sumZCol) !== 'всего') {
+            throw new Error(
+                'В листе ' + ws.name + ' не найден итог пороков.'
+            );
+        }
+
+        // Определяем начало второй группы по формуле.
+        const formula = String(
+            ws.getRow(3).getCell(sumZCol).formula || ''
+        );
+
+        const match = formula.match(
+            /^SUM\(\s*\$?([A-Z]+)\$?\d+\s*:/i
+        );
+
+        if (match) {
+            const candidate = ws.getColumn(match[1]).number - 1;
+
+            if (candidate > 3 &&
+                candidate < sumZCol - 1 &&
+                headerName(candidate) === 'всего') {
+
+                sumOCol = candidate;
+            }
+        }
+
+        if (!sumOCol) {
+            const candidates = [];
+
+            for (let i = 4; i < sumZCol - 1; i++) {
+                if (headerName(i) === 'всего') {
+                    candidates.push(i);
+                }
+            }
+
+            if (candidates.length !== 1) {
+                throw new Error(
+                    'В листе ' + ws.name +
+                    ' не удалось определить границы групп дефектов.'
+                );
+            }
+
+            sumOCol = candidates[0];
+        }
+    }
+
+    const columns = [];
+
+    function addGroup(first, last, type) {
+        for (let i = first; i <= last; i++) {
+            let title = headerText(i);
+
+            if (!title && sumOCol === 15 && sumZCol === 26) {
+                const col = EXCEL_COLUMNS[i - 1];
+
+                title =
+                    PLYTAP_FACTORY_SETTINGS.defectTitles[col.key] ||
+                    col.title;
+            }
+
+            if (!title) {
+                throw new Error(
+                    'В листе ' + ws.name +
+                    ' пустой заголовок дефекта в столбце ' + i
+                );
+            }
+
+            columns.push({
+                index: i,
+                type,
+                title
+            });
+        }
+    }
+
+    addGroup(3, sumOCol - 1, 'defect_cn');
+    addGroup(sumOCol + 1, sumZCol - 1, 'defect_py');
+
+    return columns;
+}
 async function extractCyclesFromExcelFileRecord(fileRecord) {
     if (Array.isArray(fileRecord.cycles) && fileRecord.cycles.length > 0) {
         return fileRecord.cycles;
@@ -100,16 +206,7 @@ async function extractCyclesFromExcelFileRecord(fileRecord) {
             else if (sName.includes('1,41') || sName.includes('1.41')) veneer = '1,41';
             if (!veneer) return;
 
-            const customTitles = {};
-            const headerRow = ws.getRow(1);
-            EXCEL_COLUMNS.forEach((colDef, idx) => {
-                if (colDef.type === 'defect_cn' || colDef.type === 'defect_py') {
-                    const txt = String(headerRow.getCell(idx + 1).text || '').trim();
-                    if (txt && txt !== colDef.title) {
-                        customTitles[colDef.key] = txt;
-                    }
-                }
-            });
+            const defectColumns = getPlytapImportDefectColumns(ws);
 
             let currentTu = 'ТУ-Э';
             ws.eachRow((row, rowNumber) => {
@@ -125,14 +222,24 @@ async function extractCyclesFromExcelFileRecord(fileRecord) {
                 const checked = extractExcelCellNumeric(row.getCell(2).value);
                 if (!checked || checked <= 0) return;
 
-                const counts = createEmptyCounts();
-                EXCEL_COLUMNS.forEach((colDef, idx) => {
-                    if (colDef.type === 'defect_cn' || colDef.type === 'defect_py') {
-                        counts[colDef.key] = extractExcelCellNumeric(row.getCell(idx + 1).value);
-                    }
-                });
+                              const namedDefects = defectColumns.map(column => ({
+                    type: column.type,
+                    title: column.title,
+                    count: extractExcelCellNumeric(
+                        row.getCell(column.index).value
+                    )
+                }));
 
-                const metrics = calculateRowMetrics(counts, checked);
+                const sumO = namedDefects
+                    .filter(d => d.type === 'defect_cn')
+                    .reduce((sum, d) => sum + d.count, 0);
+
+                const sumZ = namedDefects
+                    .filter(d => d.type === 'defect_py')
+                    .reduce((sum, d) => sum + d.count, 0);
+
+                const sumAA = sumO + sumZ;
+                const yieldAB = (checked - sumAA) / checked * 100;
                 cycles.push({
                     id: `imp_${fileRecord.id}_${veneer}_${rowNumber}`,
                     date: parsedMeta.dateISO,
@@ -143,12 +250,11 @@ async function extractCyclesFromExcelFileRecord(fileRecord) {
                     section: `Рубашка ${veneer} ${currentTu}`,
                     sort: colA,
                     checked,
-                    counts,
-                    customTitles,
-                    sumO: metrics.sumO,
-                    sumZ: metrics.sumZ,
-                    sumAA: metrics.sumAA,
-                    yieldAB: metrics.yieldAB
+                    namedDefects,
+                    sumO,
+                    sumZ,
+                    sumAA,
+                    yieldAB
                 });
             });
         });
