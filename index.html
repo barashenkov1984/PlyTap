@@ -199,6 +199,129 @@
         .mic-active-btn {
             animation: mic-pulse 1.6s infinite;
         }
+/* Панель 1: компактная сетка параметров смены */
+
+#screen-0 {
+    padding: 0;
+    justify-content: flex-start;
+}
+
+#screen-0 > .adaptive-card {
+    min-height: min-content;
+    padding: clamp(8px, 1.5dvh, 18px);
+    gap: clamp(6px, 1.2dvh, 12px);
+}
+
+#screen-0 > .adaptive-card > div:first-child {
+    gap: 8px;
+    padding-bottom: 6px;
+}
+
+#screen-0 .adaptive-title {
+    font-size: clamp(17px, 2.4vmin, 24px);
+}
+
+#panel1Fields {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    grid-auto-rows: minmax(min-content, 1fr);
+    gap: clamp(6px, 1.2dvh, 12px);
+    margin: 0;
+    flex: 1;
+    min-height: min-content;
+}
+
+#panel1DateShift {
+    display: contents;
+}
+
+#panel1Fields > div:not(#panel1DateShift),
+#panel1DateShift > div {
+    min-width: 0;
+    padding: clamp(8px, 1.4dvh, 16px);
+    gap: 6px;
+    justify-content: center;
+}
+
+#panel1OperatorCard > div:first-child > button,
+#panel1OperatorCard > div:last-child > button {
+    display: none;
+}
+
+#panel1OperatorCard > div:last-child {
+    grid-template-columns: minmax(0, 1fr);
+    padding-top: 0;
+    gap: 0;
+}
+
+#panel1OperatorCard > div:last-child > div {
+    grid-column: 1 / -1;
+    min-height: 44px;
+    padding: 6px 8px;
+    gap: 6px;
+}
+
+#panel1OperatorCard > div:last-child > div > div {
+    min-width: 0;
+}
+
+#panel1OperatorDisplay {
+    font-size: clamp(12px, 1.8vmin, 17px);
+    line-height: 1.15;
+    overflow-wrap: anywhere;
+}
+
+#panel1DateShift label {
+    padding: 6px 8px;
+    min-height: 44px;
+}
+
+#sessionDateInput {
+    min-width: 0;
+    max-width: 100%;
+    font-size: clamp(13px, 1.8vmin, 18px);
+}
+
+#panel1Fields > div:last-child > div:last-child {
+    grid-template-columns: repeat(4, minmax(0, 1fr));
+    padding: 4px;
+    gap: 4px;
+}
+
+#panel1Fields [id^="flowBtn"],
+#panel1Fields [id^="shiftBtn"] {
+    min-height: 44px;
+    padding: 6px 3px;
+    white-space: nowrap;
+    font-size: clamp(11px, 1.6vmin, 16px);
+}
+
+#screen-0 > .adaptive-card > div:last-child {
+    grid-template-columns: minmax(0, 1fr) minmax(0, 2fr);
+    padding-top: 0;
+    gap: 8px;
+}
+
+#screen-0 > .adaptive-card > div:last-child > button {
+    grid-column: auto;
+    min-width: 0;
+    min-height: 44px;
+    padding: 7px;
+    gap: 6px;
+    font-size: clamp(12px, 1.8vmin, 18px);
+}
+
+@media (max-height: 600px) and (orientation: landscape) {
+    body:has(#screen-0:not(.hidden)) #appTopHeader {
+        display: none;
+    }
+}
+
+@media (max-width: 599px) and (orientation: portrait) {
+    #panel1Fields {
+        grid-template-columns: minmax(0, 1fr);
+    }
+}
     </style>
 </head>
 <body class="h-[100dvh] max-h-[100dvh] overflow-hidden flex flex-col">
@@ -281,7 +404,7 @@
                 <div class="flex flex-wrap items-center justify-between gap-3 border-b border-slate-800 pb-4">
                     <div>
                         <span class="px-3 py-1 rounded-full bg-amber-500/15 text-amber-400 border border-amber-500/30 text-xs font-extrabold uppercase tracking-wider">
-                            Главное меню • PlyTap v8
+                            Главное меню • PlyTap v9
                         </span>
                         <h2 class="adaptive-title font-black text-white pt-1.5">Система точковки и контроля фанеры</h2>
                     </div>
@@ -353,10 +476,10 @@
                 </div>
 
                 <!-- 3 блока настройки смены: 1. Оператор | 2. Дата | 3. Смена 1 или 2 -->
-                <div class="flex flex-col gap-3 my-auto">
+                <div id="panel1Fields" class="flex flex-col gap-3 my-auto">
 
                     <!-- ОПЕРАТОР (Выбор по Фамилии И.О.) -->
-                    <div class="bg-slate-950 border-2 border-amber-500/60 rounded-2xl p-[clamp(0.75rem,1.8vmin,1.25rem)] flex flex-col gap-2.5">
+                    <div id="panel1OperatorCard" class="bg-slate-950 border-2 border-amber-500/60 rounded-2xl p-[clamp(0.75rem,1.8vmin,1.25rem)] flex flex-col gap-2.5">
                         <div class="flex flex-wrap items-center justify-between gap-2">
                             <div class="flex items-center gap-2.5">
                                 <div class="w-9 h-9 rounded-xl bg-amber-500 text-slate-950 font-black flex items-center justify-center text-lg shrink-0">
@@ -407,7 +530,7 @@
                     </div>
 
                     <!-- ДАТА И СМЕНА (1 ИЛИ 2) -->
-                    <div class="grid grid-cols-1 md:grid-cols-2 gap-3">
+                    <div id="panel1DateShift" class="grid grid-cols-1 md:grid-cols-2 gap-3">
                         
                         <!-- ДАТА -->
                         <div class="bg-slate-950 border border-slate-800 rounded-2xl p-[clamp(0.75rem,1.8vmin,1.25rem)] flex flex-col justify-between gap-2.5">
