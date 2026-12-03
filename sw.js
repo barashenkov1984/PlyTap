@@ -1,4 +1,4 @@
-const CACHE_NAME = 'plytap-app-v9';
+const CACHE_NAME = 'plytap-app-v10';
 
 const APP_SHELL = [
   './',

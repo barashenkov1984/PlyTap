@@ -360,7 +360,7 @@
                 <span class="text-slate-600">|</span>
                 <div class="flex items-center gap-1.5">
                     <i class="ph-duotone ph-clock-user text-sky-400 text-base"></i>
-                    <span>Смена: <strong id="headerShiftDisplay" class="text-sky-300">1</strong></span>
+                   <span>Смена: <strong id="headerShiftDisplay" class="text-sky-300">—</strong></span>
                 </div>
                 <span class="text-slate-600">|</span>
                 <div class="flex items-center gap-1.5">
@@ -404,7 +404,7 @@
                 <div class="flex flex-wrap items-center justify-between gap-3 border-b border-slate-800 pb-4">
                     <div>
                         <span class="px-3 py-1 rounded-full bg-amber-500/15 text-amber-400 border border-amber-500/30 text-xs font-extrabold uppercase tracking-wider">
-                            Главное меню • PlyTap v9
+                            Главное меню • PlyTap v10
                         </span>
                         <h2 class="adaptive-title font-black text-white pt-1.5">Система точковки и контроля фанеры</h2>
                     </div>
@@ -578,21 +578,23 @@
 
                             <div class="grid grid-cols-2 gap-2 bg-slate-900 border border-slate-800 rounded-xl p-1.5">
                                 <button
-                                    type="button"
-                                    onclick="setShift('1')"
-                                    id="shiftBtn1"
-                                    class="py-3 px-3 rounded-lg text-xs sm:text-sm font-extrabold bg-sky-500 text-slate-950 shadow transition flex items-center justify-center"
-                                >
-                                    <span>Смена 1</span>
-                                </button>
-                                <button
-                                    type="button"
-                                    onclick="setShift('2')"
-                                    id="shiftBtn2"
-                                    class="py-3 px-3 rounded-lg text-xs sm:text-sm font-extrabold text-slate-400 hover:text-white transition flex items-center justify-center"
-                                >
-                                    <span>Смена 2</span>
-                                </button>
+    type="button"
+    onclick="setShift('1')"
+    id="shiftBtn1"
+    aria-pressed="false"
+    class="py-3 px-3 rounded-lg text-xs sm:text-sm font-extrabold text-slate-400 hover:text-white transition flex items-center justify-center"
+>
+    <span>Смена 1</span>
+</button>
+<button
+    type="button"
+    onclick="setShift('2')"
+    id="shiftBtn2"
+    aria-pressed="false"
+    class="py-3 px-3 rounded-lg text-xs sm:text-sm font-extrabold text-slate-400 hover:text-white transition flex items-center justify-center"
+>
+    <span>Смена 2</span>
+</button>
                             </div>
                         </div>
 
@@ -2039,8 +2041,8 @@
         const DEFECT_KEYS_PY = ['P','Q','R','S','T','U','V','W','X','Y'];
         const ALL_DEFECT_KEYS = [...DEFECT_KEYS_CN, ...DEFECT_KEYS_PY];
 
-        // В рабочей таблице не отображаются столбцы B, AA, AB (остаются только в итоговом файле)
-        const WORKSPACE_HIDDEN_COLS = ['B', 'AA', 'AB'];
+        // Столбцы, скрытые в рабочей таблице Панели 3
+const WORKSPACE_HIDDEN_COLS = ['B', 'O', 'Z', 'AA', 'AB'];
         function getVisibleWorkspaceColumns() {
     return EXCEL_COLUMNS.filter(c =>
         !WORKSPACE_HIDDEN_COLS.includes(c.col) &&
@@ -2075,11 +2077,11 @@
 
         let authorizedOperators = [];
         let appState = {
-            operator: '',
-            date: new Date().toISOString().slice(0, 10),
-            shift: '1',
-            flow: '',
-            shiftParamsConfirmed: false,
+        operator: '',
+        date: '',
+        shift: '',
+        flow: '',
+        shiftParamsConfirmed: false,
             veneerThickness: '1,41',
             tuStandard: 'ТУ-Э',
             section: 'Рубашка 1,41 ТУ-Э',
@@ -2247,61 +2249,61 @@
         }
 
      function loadFromStorage() {
-            try {
-                const rawOps = localStorage.getItem(STORAGE_KEY_OPERATORS);
-                if (rawOps) {
-                    const parsedOps = JSON.parse(rawOps);
-                    if (Array.isArray(parsedOps)) {
-                        authorizedOperators = parsedOps;
-                    }
-                }
-
-                // Вычисляем текущую локальную дату устройства (YYYY-MM-DD)
-                const now = new Date();
-                const todayLocalISO = `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, '0')}-${String(now.getDate()).padStart(2, '0')}`;
-
-                const rawState = localStorage.getItem(STORAGE_KEY_STATE);
-                if (rawState) {
-                    const parsed = JSON.parse(rawState);
-                    const vThick = parsed.veneerThickness === '0,9' ? '0,9' : '1,41';
-                    const tuStd = parsed.tuStandard === 'ТУ-Р' ? 'ТУ-Р' : 'ТУ-Э';
-                    appState = {
-                        ...appState,
-                        ...parsed,
-                        date: todayLocalISO, // Автоматически ставим сегодняшнюю дату при открытии
-                        operator: (parsed.operator && authorizedOperators.includes(parsed.operator)) ? parsed.operator : '',
-                        flow: isValidFlow(parsed.flow) ? String(parsed.flow) : '',
-
-                        shiftParamsConfirmed: parsed.shiftParamsConfirmed === true &&
-                        isValidFlow(parsed.flow) &&
-                        authorizedOperators.includes(parsed.operator),
-
-                        veneerThickness: vThick,
-                        tuStandard: tuStd,
-                        section: buildSectionTitle(vThick, tuStd),
-                        previewSheet: parsed.previewSheet || vThick,
-                        soundEnabled: parsed.soundEnabled !== undefined ? Boolean(parsed.soundEnabled) : true,
-                        currentRow: {
-                            sort: parsed.currentRow ? parsed.currentRow.sort : '',
-                            checked: parsed.currentRow ? parsed.currentRow.checked : 0,
-                            counts: { ...createEmptyCounts(), ...(parsed.currentRow ? parsed.currentRow.counts : {}) },
-                            customTitles: { ...(parsed.currentRow ? parsed.currentRow.customTitles : {}) }
-                        },
-                        tapHistory: parsed.tapHistory || [],
-                        accumulatedCycles: parsed.accumulatedCycles || []
-                    };
-                } else {
-                    appState.date = todayLocalISO;
-                    appState.currentRow.counts = createEmptyCounts();
-                    appState.currentRow.customTitles = {};
-                }
-                saveToStorage();
-            } catch (e) {
-                console.error('Error loading storage:', e);
-                appState.currentRow.counts = createEmptyCounts();
-                appState.currentRow.customTitles = {};
+    try {
+        const rawOps = localStorage.getItem(STORAGE_KEY_OPERATORS);
+        if (rawOps) {
+            const parsedOps = JSON.parse(rawOps);
+            if (Array.isArray(parsedOps)) {
+                authorizedOperators = parsedOps;
             }
         }
+
+        const rawState = localStorage.getItem(STORAGE_KEY_STATE);
+        if (rawState) {
+            const parsed = JSON.parse(rawState);
+            const vThick = parsed.veneerThickness === '0,9' ? '0,9' : '1,41';
+            const tuStd = parsed.tuStandard === 'ТУ-Р' ? 'ТУ-Р' : 'ТУ-Э';
+            const date = typeof parsed.date === 'string' ? parsed.date : '';
+            const shift = ['1', '2'].includes(String(parsed.shift)) ? String(parsed.shift) : '';
+
+            appState = {
+                ...appState,
+                ...parsed,
+                date,
+                shift,
+                operator: (parsed.operator && authorizedOperators.includes(parsed.operator)) ? parsed.operator : '',
+                flow: isValidFlow(parsed.flow) ? String(parsed.flow) : '',
+
+                shiftParamsConfirmed: parsed.shiftParamsConfirmed === true &&
+                    Boolean(date && shift) &&
+                    isValidFlow(parsed.flow) &&
+                    authorizedOperators.includes(parsed.operator),
+
+                veneerThickness: vThick,
+                tuStandard: tuStd,
+                section: buildSectionTitle(vThick, tuStd),
+                previewSheet: parsed.previewSheet || vThick,
+                soundEnabled: parsed.soundEnabled !== undefined ? Boolean(parsed.soundEnabled) : true,
+                currentRow: {
+                    sort: parsed.currentRow ? parsed.currentRow.sort : '',
+                    checked: parsed.currentRow ? parsed.currentRow.checked : 0,
+                    counts: { ...createEmptyCounts(), ...(parsed.currentRow ? parsed.currentRow.counts : {}) },
+                    customTitles: { ...(parsed.currentRow ? parsed.currentRow.customTitles : {}) }
+                },
+                tapHistory: parsed.tapHistory || [],
+                accumulatedCycles: parsed.accumulatedCycles || []
+            };
+        } else {
+            appState.currentRow.counts = createEmptyCounts();
+            appState.currentRow.customTitles = {};
+        }
+        saveToStorage();
+    } catch (e) {
+        console.error('Error loading storage:', e);
+        appState.currentRow.counts = createEmptyCounts();
+        appState.currentRow.customTitles = {};
+    }
+}
 
         function saveToStorage() {
             try {
@@ -2780,16 +2782,17 @@ const summary = [
         }
 
         function updateSessionMeta() {
-            const dateInput = document.getElementById('sessionDateInput');
-            if (dateInput && dateInput.value) {
-                appState.date = dateInput.value;
-                saveToStorage();
-                refreshWorkspaceUI();
+    const dateInput = document.getElementById('sessionDateInput');
+    if (!dateInput) return;
 
-                // Если выбранная вручную дата не совпадает с реальной — сразу показываем окно
-                verifyShiftDateOrPrompt();
-            }
-        }
+    appState.date = dateInput.value;
+    saveToStorage();
+    refreshWorkspaceUI();
+
+    if (appState.date) {
+        verifyShiftDateOrPrompt();
+    }
+}
 
         /**
          * Проверка соответствия реального времени смене:
@@ -3585,7 +3588,7 @@ function renderFlowButtons() {
             const hdrOp = document.getElementById('headerOperatorDisplay');
             if (hdrOp) hdrOp.textContent = opText;
             document.getElementById('headerDateDisplay').textContent = formattedDate;
-            document.getElementById('headerShiftDisplay').textContent = appState.shift;
+            document.getElementById('headerShiftDisplay').textContent = appState.shift || '—';
             document.getElementById('headerCyclesCount').textContent = appState.accumulatedCycles.length;
             const savedBadgeEl = document.getElementById('savedFilesBadge');
             if (savedBadgeEl) savedBadgeEl.textContent = savedFiles.length;
@@ -3610,10 +3613,8 @@ function renderFlowButtons() {
             if (p2InfoDate) p2InfoDate.textContent = formattedDate;
             const p2InfoShift = document.getElementById('panel2InfoShift');
             if (p2InfoShift) {
-                p2InfoShift.textContent = appState.shift === '1'
-                    ? 'Смена 1'
-                    : 'Смена 2';
-            }
+    p2InfoShift.textContent = appState.shift ? `Смена ${appState.shift}` : '—';
+}
 
             const dateInputEl = document.getElementById('sessionDateInput');
             if (dateInputEl) dateInputEl.value = appState.date;
@@ -3649,17 +3650,18 @@ function renderFlowButtons() {
                 sortLabelTuBadge.textContent = appState.tuStandard;
             }
 
-            const s1 = document.getElementById('shiftBtn1');
-            const s2 = document.getElementById('shiftBtn2');
-            if (s1 && s2) {
-                if (appState.shift === '1') {
-                    s1.className = 'py-3 px-3 rounded-lg text-xs sm:text-sm font-extrabold bg-sky-500 text-slate-950 shadow transition flex items-center justify-center';
-                    s2.className = 'py-3 px-3 rounded-lg text-xs sm:text-sm font-extrabold text-slate-400 hover:text-white transition flex items-center justify-center';
-                } else {
-                    s2.className = 'py-3 px-3 rounded-lg text-xs sm:text-sm font-extrabold bg-sky-500 text-slate-950 shadow transition flex items-center justify-center';
-                    s1.className = 'py-3 px-3 rounded-lg text-xs sm:text-sm font-extrabold text-slate-400 hover:text-white transition flex items-center justify-center';
-                }
-            }
+            for (const shift of ['1', '2']) {
+    const button = document.getElementById('shiftBtn' + shift);
+    if (!button) continue;
+
+    const selected = appState.shift === shift;
+    button.classList.toggle('bg-sky-500', selected);
+    button.classList.toggle('text-slate-950', selected);
+    button.classList.toggle('shadow', selected);
+    button.classList.toggle('text-slate-400', !selected);
+    button.classList.toggle('hover:text-white', !selected);
+    button.setAttribute('aria-pressed', String(selected));
+}
 
             renderFlowButtons();
 
@@ -4330,10 +4332,10 @@ function handleStartShiftFromMenu() {
 
             // 1. Если предыдущая смена полностью закрыта — сразу открываем Панель 1
             if (!hasCycles && !hasUnsavedTaps) {
-                goToScreen('screen-0');
-                return;
-            }
-
+    resetStateForNewShift();
+    goToScreen('screen-0');
+    return;
+}
             const firstCyc = appState.accumulatedCycles[0] || {};
             const prevOperator = appState.operator || firstCyc.operator || 'Не указан';
             const prevDateISO = appState.shiftStartDate || firstCyc.date || appState.date;
@@ -4367,10 +4369,6 @@ function handleStartShiftFromMenu() {
                  if (savedAndDownloadedOk) {
                      if (typeof finalizeShiftReportsPackage === 'function') await finalizeShiftReportsPackage();
                      resetStateForNewShift();
-                        appState.operator = '';
-                        appState.date = getRealTodayISO();
-                        saveToStorage();
-                        refreshWorkspaceUI();
                         goToScreen('screen-0');
                         showToast('Предыдущая смена закрыта и сохранена. Выберите параметры своей смены!', 'emerald');
                     }
@@ -4419,6 +4417,9 @@ function handleStartShiftFromMenu() {
             appState.accumulatedCycles = [];
             appState.currentShiftFileId = null;
             appState.shiftStartDate = null;
+            appState.operator = '';
+            appState.date = '';
+            appState.shift = '';
             appState.flow = '';
             appState.shiftParamsConfirmed = false;
             appState.sortVal = '';
